@@ -72,6 +72,15 @@ export function createSqliteDatabase(filePath = path.resolve("data/class-tree.sq
       redeemed_at INTEGER NOT NULL,
       PRIMARY KEY (code, user_id)
     );
+    CREATE TABLE IF NOT EXISTS compensations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL REFERENCES users(user_id),
+      admin_user_id TEXT NOT NULL,
+      request_id TEXT NOT NULL UNIQUE,
+      amount INTEGER NOT NULL CHECK (amount > 0),
+      reason TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
     INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', '1');
   `);
 
@@ -163,6 +172,53 @@ export function createSqliteDatabase(filePath = path.resolve("data/class-tree.sq
     addPoints(userId, amount) {
       db.prepare("UPDATE users SET points = points + ? WHERE user_id = ?").run(Number(amount), String(userId));
       return findUser.get(String(userId));
+    },
+    grantCompensation({ userId, adminUserId, requestId, amount, reason, createdAt }) {
+      if (!Number.isSafeInteger(amount) || amount <= 0) throw new RangeError("Compensation amount must be a positive safe integer");
+      if (!String(requestId) || !String(reason).trim() || String(reason).length > 500) {
+        throw new TypeError("Compensation request ID and a reason of at most 500 characters are required");
+      }
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const user = findUser.get(String(userId));
+        if (!user || String(userId) === String(adminUserId)) {
+          db.exec("ROLLBACK");
+          return null;
+        }
+        const existing = db.prepare("SELECT id FROM compensations WHERE request_id = ?").get(String(requestId));
+        if (existing) {
+          db.exec("ROLLBACK");
+          return {
+            compensationId: existing.id,
+            userId: String(userId),
+            amount,
+            reason: String(reason),
+            createdAt,
+            points: user.points,
+            duplicate: true
+          };
+        }
+        if (user.points + amount > 2147483647) throw new RangeError("Compensation exceeds the points limit");
+        db.prepare("UPDATE users SET points = points + ? WHERE user_id = ?").run(amount, String(userId));
+        const inserted = db.prepare(`
+          INSERT INTO compensations (user_id, admin_user_id, request_id, amount, reason, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(String(userId), String(adminUserId), String(requestId), amount, String(reason), createdAt);
+        const updated = findUser.get(String(userId));
+        db.exec("COMMIT");
+        return {
+          compensationId: Number(inserted.lastInsertRowid),
+          userId: String(userId),
+          amount,
+          reason: String(reason),
+          createdAt,
+          points: updated.points,
+          duplicate: false
+        };
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
     },
     buyShopItem(userId, itemId, cost, isFrame = false) {
       const id = String(userId);

@@ -21,6 +21,7 @@ const MAX_ORNAMENTS = 9999;
 const ACTIVITY_INTERVAL_MS = 15 * 1000;
 const ACTIVITY_CAP_MS_PER_DAY = 60 * 60 * 1000;
 const ADMIN_PAGE_SIZE = 6;
+const COMPENSATION_PAGE_SIZE = 6;
 const COMPLAINTS_PAGE_SIZE = 5;
 const botToken = process.env.BOT_TOKEN;
 if (process.env.VERCEL && !botToken) throw new Error("BOT_TOKEN must be configured on Vercel");
@@ -193,7 +194,8 @@ function adminKeyboard() {
       [{ text: "📊 Статистика" }, { text: "📩 Жалобы" }],
       [{ text: "⭐ Отзывы" }, { text: "📢 Рассылка" }],
       [{ text: "📥 Экспорт CSV" }, { text: "🔗 Ссылка для группы" }],
-      [{ text: "🎟 Промокод" }, { text: "⏱ Активность" }]
+      [{ text: "🎟 Промокод" }, { text: "⏱ Активность" }],
+      [{ text: "🎁 Компенсация баллов" }]
     ],
     resize_keyboard: true,
     is_persistent: true
@@ -378,6 +380,45 @@ async function sendStatsPage(chatId, page = 0, messageId = null) {
   return telegramMethod("sendMessage", { chat_id: chatId, text, reply_markup: replyMarkup });
 }
 
+function compensationKeyboard(users, page) {
+  const totalPages = Math.max(1, Math.ceil(users.length / COMPENSATION_PAGE_SIZE));
+  const safePage = Math.min(Math.max(0, page), totalPages - 1);
+  const pageUsers = users.slice(
+    safePage * COMPENSATION_PAGE_SIZE,
+    (safePage + 1) * COMPENSATION_PAGE_SIZE
+  );
+  const rows = pageUsers.map((user) => {
+    const summary = participantSummary(user);
+    return [{
+      text: `${summary.name} · ${summary.username}`.slice(0, 55),
+      callback_data: `adm:compensate-user:${user.user_id}:${safePage}`
+    }];
+  });
+  const pageButtons = [];
+  if (safePage > 0) pageButtons.push({ text: "⬅️ Назад", callback_data: `adm:compensate-page:${safePage - 1}` });
+  if (safePage < totalPages - 1) pageButtons.push({ text: "Дальше ➡️", callback_data: `adm:compensate-page:${safePage + 1}` });
+  if (pageButtons.length) rows.push(pageButtons);
+  rows.push([{ text: "❌ Отмена", callback_data: "adm:compensate-cancel" }]);
+  return { inline_keyboard: rows };
+}
+
+async function sendCompensationPage(chatId, page = 0, messageId = null) {
+  const users = (await database.listUsers()).filter((user) => user.user_id !== ADMIN_ID);
+  const text = users.length
+    ? "🎁 Выбери участника, которому начислить компенсацию:"
+    : "Пока нет участников для компенсации.";
+  const replyMarkup = compensationKeyboard(users, page);
+  if (messageId) {
+    return telegramMethod("editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text,
+      reply_markup: replyMarkup
+    });
+  }
+  return telegramMethod("sendMessage", { chat_id: chatId, text, reply_markup: replyMarkup });
+}
+
 function complaintsKeyboard(complaints, page, total) {
   const totalPages = Math.max(1, Math.ceil(total / COMPLAINTS_PAGE_SIZE));
   const safePage = Math.min(Math.max(0, page), totalPages - 1);
@@ -490,6 +531,36 @@ async function handleAdminCallback(callback) {
   } else if (action === "resolve") {
     await database.resolveComplaint(parts[2], Date.now(), ADMIN_ID);
     await sendComplaintsPage(chatId, Number(parts[3]) || 0, messageId);
+  } else if (action === "compensate") {
+    await sendCompensationPage(chatId, 0, messageId);
+  } else if (action === "compensate-page") {
+    await sendCompensationPage(chatId, Number(parts[2]) || 0, messageId);
+  } else if (action === "compensate-cancel") {
+    await database.setPendingAction(String(callback.from.id), null);
+    await telegramMethod("editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text: "Компенсация отменена."
+    });
+  } else if (action === "compensate-user") {
+    const userId = parts[2];
+    const target = await database.getUser(userId);
+    if (!target || target.user_id === ADMIN_ID) throw new Error("Участник не найден.");
+    await database.getOrCreateUser(callback.from, Date.now());
+    await database.setPendingAction(
+      String(callback.from.id),
+      `compensation:reason:${target.user_id}:${crypto.randomUUID()}`,
+      Date.now()
+    );
+    await telegramMethod("editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text: `Выбран участник: ${participantSummary(target).name} (${participantSummary(target).username}).`
+    });
+    await telegramMethod("sendMessage", {
+      chat_id: chatId,
+      text: "Напиши причину компенсации одним сообщением (до 500 символов). Для отмены отправь /cancel."
+    });
   } else if (action === "winner") {
     const userId = parts[2];
     const user = await database.getUser(userId);
@@ -860,6 +931,12 @@ async function processMessage(message) {
     await sendComplaintsPage(message.chat.id);
     return;
   }
+  if (isAdmin && text === "🎁 Компенсация баллов") {
+    await database.getOrCreateUser(telegramUser, Date.now());
+    await database.setPendingAction(userId, null);
+    await sendCompensationPage(message.chat.id);
+    return;
+  }
 
   if (text === "/cancel") {
     await database.setPendingAction(userId, null);
@@ -867,6 +944,97 @@ async function processMessage(message) {
       chat_id: message.chat.id,
       text: "Отменил.",
       reply_markup: isAdmin ? adminKeyboard() : userKeyboard()
+    });
+    return;
+  }
+
+  const pendingAction = await database.getPendingAction(userId);
+  if (isAdmin && pendingAction?.startsWith("compensation:reason:")) {
+    const [, , targetId, requestId] = pendingAction.split(":");
+    if (!/^\d+$/.test(targetId)) {
+      await database.setPendingAction(userId, null);
+      throw new Error("Не удалось определить участника. Начни компенсацию заново.");
+    }
+    if (!/^[\da-f-]{36}$/i.test(requestId || "")) {
+      await database.setPendingAction(userId, null);
+      throw new Error("Срок действия операции истёк. Начни компенсацию заново.");
+    }
+    if (!text || text.startsWith("/") || text.trim().length > 500) {
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: "Напиши причину компенсации обычным текстом до 500 символов или отправь /cancel."
+      });
+      return;
+    }
+    const reason = text.trim();
+    const encodedReason = Buffer.from(reason, "utf8").toString("base64url");
+    await database.setPendingAction(userId, `compensation:amount:${targetId}:${requestId}:${encodedReason}`, Date.now());
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: `Причина сохранена: «${reason}».\n\nСколько целых баллов начислить? Введи положительное число. Для отмены отправь /cancel.`
+    });
+    return;
+  }
+
+  if (isAdmin && pendingAction?.startsWith("compensation:amount:")) {
+    const [, , targetId, requestId, encodedReason] = pendingAction.split(":");
+    const amount = Number(text);
+    if (!/^\d+$/.test(text) || !Number.isSafeInteger(amount) || amount <= 0) {
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: "Введи положительное целое число баллов или отправь /cancel."
+      });
+      return;
+    }
+    const reason = Buffer.from(encodedReason, "base64url").toString("utf8");
+    let result;
+    try {
+      result = await database.grantCompensation({
+        userId: targetId,
+        adminUserId: userId,
+        requestId,
+        amount,
+        reason,
+        createdAt: Date.now()
+      });
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: "Слишком много баллов для этого участника. Введи меньшее положительное число или отправь /cancel."
+      });
+      return;
+    }
+    if (!result) {
+      await database.setPendingAction(userId, null);
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: "Участник не найден. Компенсация не начислена.",
+        reply_markup: adminKeyboard()
+      });
+      return;
+    }
+    await database.setPendingAction(userId, null);
+    let deliveryText = result.duplicate
+      ? "Повтор webhook обработан без повторного начисления."
+      : "Участнику отправлено уведомление.";
+    if (!result.duplicate) {
+      try {
+        await telegramMethod("sendMessage", {
+          chat_id: targetId,
+          text: `Организатор начислил тебе компенсацию: +${amount} баллов. Текущий баланс: ${result.points}.`
+        });
+      } catch (error) {
+        deliveryText = `Не удалось отправить участнику уведомление: ${error.message}`;
+        console.error(`Compensation notification failed for user ${targetId}:`, error.message);
+      }
+    }
+    const target = await database.getUser(targetId);
+    const summary = participantSummary(target);
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: `${result.duplicate ? "ℹ️ Компенсация уже была начислена." : "✅ Компенсация начислена."}\nУчастник: ${summary.name} (${summary.username})\nНачислено: +${amount} баллов\nБаланс: ${result.points}\nПричина: ${reason}\n${deliveryText}`,
+      reply_markup: adminKeyboard()
     });
     return;
   }
@@ -889,7 +1057,7 @@ async function processMessage(message) {
     return;
   }
 
-  if (await database.getPendingAction(userId) === "complaint") {
+  if (pendingAction === "complaint") {
     if (!text || text.startsWith("/")) {
       await telegramMethod("sendMessage", {
         chat_id: message.chat.id,

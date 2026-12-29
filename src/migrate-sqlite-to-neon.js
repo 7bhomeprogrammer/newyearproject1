@@ -27,7 +27,8 @@ const tables = [
   ["tree_likes", ["from_user_id", "to_user_id", "created_at"]],
   ["reviews", ["id", "user_id", "message", "created_at"]],
   ["promo_codes", ["code", "points", "expires_at"]],
-  ["promo_redemptions", ["code", "user_id", "redeemed_at"]]
+  ["promo_redemptions", ["code", "user_id", "redeemed_at"]],
+  ["compensations", ["id", "user_id", "admin_user_id", "request_id", "amount", "reason", "created_at"]]
 ];
 
 try {
@@ -42,7 +43,7 @@ try {
     for (const row of rows) await client.query(statement, columns.map((column) => row[column]));
     console.log(`Copied ${rows.length} ${table} rows.`);
   }
-  for (const table of ["ornaments", "complaints", "reviews"]) {
+  for (const table of ["ornaments", "complaints", "reviews", "compensations"]) {
     await client.query(
       `SELECT setval(pg_get_serial_sequence('${table}', 'id'), COALESCE((SELECT MAX(id) FROM ${table}), 1), EXISTS (SELECT 1 FROM ${table}))`
     );

@@ -40,6 +40,11 @@ const schema = `
   CREATE TABLE IF NOT EXISTS promo_redemptions (
     code TEXT NOT NULL, user_id TEXT NOT NULL, redeemed_at DOUBLE PRECISION NOT NULL, PRIMARY KEY (code, user_id)
   );
+  CREATE TABLE IF NOT EXISTS compensations (
+    id SERIAL PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id),
+    admin_user_id TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE, amount INTEGER NOT NULL CHECK (amount > 0),
+    reason TEXT NOT NULL, created_at DOUBLE PRECISION NOT NULL
+  );
   INSERT INTO settings (key, value) VALUES ('registration_open', '1') ON CONFLICT (key) DO NOTHING;
 `;
 
@@ -101,6 +106,42 @@ export async function createNeonDatabase(connectionString) {
       FROM reviews r LEFT JOIN users u ON u.user_id = r.user_id ORDER BY r.id DESC LIMIT $1
     `, [limit]),
     addPoints: (id, amount) => one("UPDATE users SET points = points + $1 WHERE user_id = $2 RETURNING *", [Number(amount), String(id)]),
+    grantCompensation: ({ userId, adminUserId, requestId, amount, reason, createdAt }) => transaction(async (client) => {
+      if (!Number.isSafeInteger(amount) || amount <= 0) throw new RangeError("Compensation amount must be a positive safe integer");
+      if (!String(requestId) || !String(reason).trim() || String(reason).length > 500) {
+        throw new TypeError("Compensation request ID and a reason of at most 500 characters are required");
+      }
+      if (String(userId) === String(adminUserId)) return null;
+      const user = (await client.query("SELECT points FROM users WHERE user_id = $1 FOR UPDATE", [String(userId)])).rows[0];
+      if (!user) return null;
+      const existing = (await client.query("SELECT id FROM compensations WHERE request_id = $1", [String(requestId)])).rows[0];
+      if (existing) {
+        return {
+          compensationId: existing.id,
+          userId: String(userId),
+          amount,
+          reason: String(reason),
+          createdAt,
+          points: user.points,
+          duplicate: true
+        };
+      }
+      if (Number(user.points) + amount > 2147483647) throw new RangeError("Compensation exceeds the points limit");
+      const updated = (await client.query("UPDATE users SET points = points + $1 WHERE user_id = $2 RETURNING points", [amount, String(userId)])).rows[0];
+      const row = (await client.query(`
+        INSERT INTO compensations (user_id, admin_user_id, request_id, amount, reason, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6) RETURNING id
+      `, [String(userId), String(adminUserId), String(requestId), amount, String(reason), createdAt])).rows[0];
+      return {
+        compensationId: row.id,
+        userId: String(userId),
+        amount,
+        reason: String(reason),
+        createdAt,
+        points: updated.points,
+        duplicate: false
+      };
+    }),
     buyShopItem: (id, itemId, cost, isFrame = false) => transaction(async (client) => {
       const user = (await client.query("SELECT * FROM users WHERE user_id = $1 FOR UPDATE", [String(id)])).rows[0];
       if (!user || !user.registered || user.blocked) return { ok: false, error: "NOT_ALLOWED" };

@@ -55,6 +55,45 @@ test("adding and removing an ornament adds then removes its point", () => {
   assert.equal(database.getOrnaments(202).length, 0);
 });
 
+test("admin compensation atomically adds points and keeps its reason", () => {
+  database.getOrCreateUser({ id: 252, username: "compensated" }, 2000);
+  const registered = database.registerUser(252, "Compensated", "Player", 3000, 72 * 60 * 60 * 1000);
+  const result = database.grantCompensation({
+    userId: 252,
+    adminUserId: "2084467093",
+    requestId: "compensation-test-252",
+    amount: 25,
+    reason: "Points were lost during a service issue",
+    createdAt: 4000
+  });
+
+  assert.equal(result.points, registered.points + 25);
+  assert.equal(result.reason, "Points were lost during a service issue");
+  assert.equal(result.amount, 25);
+  assert.equal(result.duplicate, false);
+  assert.ok(result.compensationId);
+  assert.equal(database.getUser(252).points, 45);
+  const retried = database.grantCompensation({
+    userId: 252,
+    adminUserId: "2084467093",
+    requestId: "compensation-test-252",
+    amount: 25,
+    reason: "Points were lost during a service issue",
+    createdAt: 4000
+  });
+  assert.equal(retried.duplicate, true);
+  assert.equal(database.getUser(252).points, 45);
+  assert.throws(() => database.grantCompensation({
+    userId: 252,
+    adminUserId: "2084467093",
+    requestId: "compensation-test-invalid",
+    amount: 0,
+    reason: "Invalid amount",
+    createdAt: 5000
+  }), RangeError);
+  assert.equal(database.getUser(252).points, 45);
+});
+
 test("activity earns one point per 15 active seconds and respects the daily cap", () => {
   database.getOrCreateUser({ id: 303, username: "active" }, 1000);
   database.registerUser(303, "Active", "Player", 1000, 72 * 60 * 60 * 1000);

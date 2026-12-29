@@ -4,6 +4,7 @@ import path from "node:path";
 import express from "express";
 import { createDatabase } from "./database.js";
 import { renderTreePng } from "./tree-image.js";
+import { renderCertificate } from "./certificate.js";
 
 dotenv.config({ path: path.resolve(".env") });
 dotenv.config({ path: path.resolve("data/.env"), override: false });
@@ -195,7 +196,7 @@ function adminKeyboard() {
       [{ text: "⭐ Отзывы" }, { text: "📢 Рассылка" }],
       [{ text: "📥 Экспорт CSV" }, { text: "🔗 Ссылка для группы" }],
       [{ text: "🎟 Промокод" }, { text: "⏱ Активность" }],
-      [{ text: "🎁 Компенсация баллов" }]
+      [{ text: "🎁 Компенсация баллов" }, { text: "🎓 Сертификат-превью" }]
     ],
     resize_keyboard: true,
     is_persistent: true
@@ -935,6 +936,16 @@ async function processMessage(message) {
     await database.getOrCreateUser(telegramUser, Date.now());
     await database.setPendingAction(userId, null);
     await sendCompensationPage(message.chat.id);
+    return;
+  }
+  if (isAdmin && text === "🎓 Сертификат-превью") {
+    const preview = await renderCertificate("Салиев Азатбек", { preview: true });
+    await telegramPhoto(
+      message.chat.id,
+      preview,
+      "🎄 Пробный сертификат для оценки дизайна. Массовую рассылку участникам пока не включал.",
+      adminKeyboard()
+    );
     return;
   }
 

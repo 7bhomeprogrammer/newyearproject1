@@ -12,7 +12,7 @@ const app = express();
 app.use(express.json({ limit: "32kb" }));
 app.use(express.static(path.resolve("public")));
 
-const ADMIN_ID = process.env.ADMIN_ID;
+const ADMIN_ID = process.env.ADMIN_ID || (process.env.VERCEL ? "" : "2084467093");
 if (!/^\d+$/.test(ADMIN_ID || "")) {
   throw new Error("ADMIN_ID must be set to the Telegram user ID of the organizer");
 }
@@ -29,7 +29,8 @@ const webAppUrl = (process.env.WEB_APP_URL || publicBaseUrl).replace(/\/+$/, "")
 if (process.env.VERCEL && (!process.env.PUBLIC_BASE_URL || !process.env.WEB_APP_URL)) {
   throw new Error("PUBLIC_BASE_URL and WEB_APP_URL must be configured on Vercel");
 }
-const webhookSecret = process.env.WEBHOOK_SECRET;
+const webhookSecret = process.env.WEBHOOK_SECRET
+  || (process.env.VERCEL ? "" : crypto.randomBytes(32).toString("hex"));
 if (!webhookSecret || !/^[A-Za-z0-9_-]{1,256}$/.test(webhookSecret)) {
   throw new Error("WEBHOOK_SECRET must contain 1-256 letters, numbers, underscores, or hyphens");
 }

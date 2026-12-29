@@ -1,0 +1,1327 @@
+import dotenv from "dotenv";
+import crypto from "node:crypto";
+import path from "node:path";
+import express from "express";
+import { createDatabase } from "./database.js";
+import { renderTreePng } from "./tree-image.js";
+
+dotenv.config({ path: path.resolve(".env") });
+dotenv.config({ path: path.resolve("data/.env"), override: false });
+
+const app = express();
+app.use(express.json({ limit: "32kb" }));
+app.use(express.static(path.resolve("public")));
+
+const ADMIN_ID = process.env.ADMIN_ID;
+if (!/^\d+$/.test(ADMIN_ID || "")) {
+  throw new Error("ADMIN_ID must be set to the Telegram user ID of the organizer");
+}
+const CONTEST_DURATION_MS = 72 * 60 * 60 * 1000;
+const MAX_ORNAMENTS = 9999;
+const ACTIVITY_INTERVAL_MS = 15 * 1000;
+const ACTIVITY_CAP_MS_PER_DAY = 60 * 60 * 1000;
+const ADMIN_PAGE_SIZE = 6;
+const COMPLAINTS_PAGE_SIZE = 5;
+const botToken = process.env.BOT_TOKEN;
+if (process.env.VERCEL && !botToken) throw new Error("BOT_TOKEN must be configured on Vercel");
+const publicBaseUrl = (process.env.PUBLIC_BASE_URL || `http://localhost:${process.env.PORT || 3000}`).replace(/\/+$/, "");
+const webAppUrl = (process.env.WEB_APP_URL || publicBaseUrl).replace(/\/+$/, "");
+if (process.env.VERCEL && (!process.env.PUBLIC_BASE_URL || !process.env.WEB_APP_URL)) {
+  throw new Error("PUBLIC_BASE_URL and WEB_APP_URL must be configured on Vercel");
+}
+const webhookSecret = process.env.WEBHOOK_SECRET;
+if (!webhookSecret || !/^[A-Za-z0-9_-]{1,256}$/.test(webhookSecret)) {
+  throw new Error("WEBHOOK_SECRET must contain 1-256 letters, numbers, underscores, or hyphens");
+}
+const cronSecret = process.env.CRON_SECRET;
+if (process.env.VERCEL && !cronSecret) throw new Error("CRON_SECRET must be configured on Vercel");
+let webhookConfigured = false;
+const database = await createDatabase(process.env.DATABASE_PATH || path.resolve("data/class-tree.sqlite"));
+const ornamentKinds = new Set([
+  "red-ball",
+  "blue-ball",
+  "gold-ball",
+  "silver-ball",
+  "star",
+  "snowflake",
+  "bell",
+  "candy-cane",
+  "gift",
+  "gingerbread",
+  "bow",
+  "emerald-ball",
+  "purple-ball",
+  "icicle",
+  "snowman",
+  "cone",
+  "angel",
+  "lantern",
+  "rose-ball",
+  "turquoise-ball",
+  "candle",
+  "sock",
+  "mitten",
+  "deer",
+  "moon",
+  "heart",
+  "cookie",
+  "crown",
+  "santa",
+  "snow-maiden",
+  "golden-deer",
+  "crystal-ball",
+  "polar-bear",
+  "sleigh"
+]);
+
+const SHOP_ITEMS = {
+  santa: { id: "santa", type: "ornament", price: 150, name: "Дед Мороз", rarity: "Легендарный" },
+  "snow-maiden": { id: "snow-maiden", type: "ornament", price: 75, name: "Снегурочка", rarity: "Эпический" },
+  "golden-deer": { id: "golden-deer", type: "ornament", price: 50, name: "Золотой олень", rarity: "Редкий" },
+  sleigh: { id: "sleigh", type: "ornament", price: 40, name: "Волшебные сани", rarity: "Редкий" },
+  "crystal-ball": { id: "crystal-ball", type: "ornament", price: 35, name: "Хрустальный шар", rarity: "Редкий" },
+  "polar-bear": { id: "polar-bear", type: "ornament", price: 25, name: "Северный мишка", rarity: "Необычный" },
+  "gold-frame": { id: "gold-frame", type: "frame", price: 100, name: "Золотая рамка", rarity: "Легендарная" },
+  "ice-frame": { id: "ice-frame", type: "frame", price: 50, name: "Ледяная рамка", rarity: "Редкая" },
+  "fire-frame": { id: "fire-frame", type: "frame", price: 30, name: "Огненная рамка", rarity: "Необычная" },
+  "neon-frame": { id: "neon-frame", type: "frame", price: 20, name: "Неоновая рамка", rarity: "Обычная" },
+  "emerald-frame": { id: "emerald-frame", type: "frame", price: 150, name: "Изумрудная рамка", rarity: "Редкая" },
+  "diamond-frame": { id: "diamond-frame", type: "frame", price: 300, name: "Алмазная рамка", rarity: "Эпическая" },
+  "rainbow-frame": { id: "rainbow-frame", type: "frame", price: 500, name: "Радужная рамка", rarity: "Мифическая" },
+  "vip-badge": { id: "vip-badge", type: "badge", price: 2100, name: "VIP значок", rarity: "Мифический" }
+};
+
+if (!/^[A-Za-z0-9_-]{1,256}$/.test(webhookSecret)) {
+  throw new Error("WEBHOOK_SECRET must contain 1-256 letters, numbers, underscores, or hyphens");
+}
+
+function validateTelegramInitData(initData) {
+  if (!botToken || !initData) return null;
+  const params = new URLSearchParams(initData);
+  const hash = params.get("hash");
+  params.delete("hash");
+  const authDate = Number(params.get("auth_date"));
+  if (!authDate || Math.abs(Date.now() / 1000 - authDate) > 24 * 60 * 60) return null;
+
+  const dataCheckString = [...params.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\n");
+  const secret = crypto.createHmac("sha256", "WebAppData").update(botToken).digest();
+  const calculated = crypto.createHmac("sha256", secret).update(dataCheckString).digest("hex");
+  if (!hash || Buffer.from(hash).length !== Buffer.from(calculated).length) return null;
+  if (!crypto.timingSafeEqual(Buffer.from(hash), Buffer.from(calculated))) return null;
+
+  try {
+    const user = JSON.parse(params.get("user") || "{}");
+    return user.id ? user : null;
+  } catch {
+    return null;
+  }
+}
+
+async function telegramMethod(method, body) {
+  if (!botToken) throw new Error("BOT_TOKEN is not configured");
+  const response = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const result = await response.json();
+  if (!result.ok) throw new Error(result.description || `Telegram ${method} failed`);
+  return result.result;
+}
+
+async function telegramPhoto(chatId, photo, caption, replyMarkup) {
+  if (!botToken) throw new Error("BOT_TOKEN is not configured");
+  const form = new FormData();
+  form.set("chat_id", String(chatId));
+  form.set("caption", caption.slice(0, 1024));
+  form.set("photo", new Blob([photo], { type: "image/png" }), "class-tree.png");
+  if (replyMarkup) form.set("reply_markup", JSON.stringify(replyMarkup));
+
+  const response = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+    method: "POST",
+    body: form
+  });
+  const result = await response.json();
+  if (!result.ok) throw new Error(result.description || "Telegram sendPhoto failed");
+  return result.result;
+}
+
+let botUsername = null;
+let adminBroadcastPending = false;
+let adminPromoPending = false;
+const reviewPending = new Set();
+const quizAnswered = new Map();
+const dailyRiddles = [
+  { q: "❄️ Без рук, без ног, а рисовать умеет. Что это?", options: ["Мороз", "Ветер", "Снегирь"], correct: 0 },
+  { q: "🎄 Зимой и летом одним цветом. Что это?", options: ["Берёза", "Ёлка", "Сосна"], correct: 1 },
+  { q: "⛄ Скатерть бела весь свет одела. Что это?", options: ["Туман", "Облако", "Снег"], correct: 2 },
+  { q: "🎅 Кто приносит подарки в новогоднюю ночь?", options: ["Дед Мороз", "Снеговик", "Леший"], correct: 0 }
+];
+function getTodayRiddle() {
+  const day = new Date().toISOString().slice(0, 10);
+  const idx = day.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % dailyRiddles.length;
+  return { day, ...dailyRiddles[idx] };
+}
+
+async function getBotUsername() {
+  if (botUsername) return botUsername;
+  const me = await telegramMethod("getMe");
+  botUsername = me.username;
+  return botUsername;
+}
+
+function userKeyboard() {
+  return {
+    keyboard: [
+      [{ text: "📊 Моя статистика" }, { text: "🏆 Топ-5" }],
+      [{ text: "📸 Моя ёлка" }, { text: "🎯 Загадка дня" }],
+      [{ text: "🎁 Пригласить друга" }, { text: "💬 Оставить отзыв" }],
+      [{ text: "📝 Подать жалобу" }]
+    ],
+    resize_keyboard: true,
+    is_persistent: true
+  };
+}
+
+function adminKeyboard() {
+  return {
+    keyboard: [
+      [{ text: "📊 Статистика" }, { text: "📩 Жалобы" }],
+      [{ text: "⭐ Отзывы" }, { text: "📢 Рассылка" }],
+      [{ text: "📥 Экспорт CSV" }, { text: "🔗 Ссылка для группы" }],
+      [{ text: "🎟 Промокод" }, { text: "⏱ Активность" }]
+    ],
+    resize_keyboard: true,
+    is_persistent: true
+  };
+}
+
+async function authenticate(req, res) {
+  const profile = validateTelegramInitData(req.get("x-telegram-init-data"));
+  if (!profile) {
+    res.status(401).json({ error: "INVALID_SESSION", message: "Открой Mini App через Telegram-бота." });
+    return null;
+  }
+
+  let user = await database.getUser(profile.id);
+  if (!user && String(profile.id) !== ADMIN_ID && !await database.isRegistrationOpen()) {
+    res.status(403).json({ error: "REGISTRATION_CLOSED", message: "Регистрация уже закрыта." });
+    return null;
+  }
+  user = await database.getOrCreateUser(profile, Date.now());
+  if (String(profile.id) !== ADMIN_ID && !user.registered && await database.isRegistrationOpen()) {
+    user = await database.registerUser(
+      user.user_id,
+      (profile.first_name || "Участник").slice(0, 60),
+      (profile.last_name || "").slice(0, 60),
+      Date.now(),
+      CONTEST_DURATION_MS
+    );
+    const referrerId = await database.rewardReferrerIfNeeded(user.user_id);
+    if (referrerId) {
+      telegramMethod("sendMessage", {
+        chat_id: referrerId,
+        text: "Твой друг зашёл по приглашению! Тебе начислено +5 баллов."
+      }).catch(() => {});
+    }
+  }
+
+  user = await database.getOrCreateUser(profile, Date.now());
+  if (user.blocked && user.user_id !== ADMIN_ID) {
+    res.status(403).json({ error: "BLOCKED", message: "Доступ к конкурсу ограничен администратором." });
+    return null;
+  }
+  return user;
+}
+
+async function contestantUsers() {
+  return (await database.listUsers()).filter((user) => user.user_id !== ADMIN_ID && user.registered && !user.blocked);
+}
+
+async function publicLeaderboard(userId) {
+  const contestants = (await contestantUsers())
+    .sort((a, b) => b.points - a.points || a.joined_at - b.joined_at || a.user_id.localeCompare(b.user_id));
+  const entries = contestants.map((user, index) => ({
+    rank: index + 1,
+    username: user.username ? `@${user.username}` : "Без username",
+    points: user.points,
+    userId: user.user_id,
+    frame: user.active_frame || null,
+    frames: JSON.parse(user.unlocked_items || "[]").filter((id) => id.endsWith("-frame")),
+    isVip: JSON.parse(user.unlocked_items || "[]").includes("vip-badge")
+  }));
+  const ownEntry = entries.find((entry) => entry.userId === String(userId)) || null;
+  return {
+    top: entries.slice(0, 15),
+    ownRank: ownEntry ? { rank: ownEntry.rank, points: ownEntry.points } : null,
+    total: entries.length
+  };
+}
+
+async function allContestDeadlinesPassed() {
+  const contestants = await contestantUsers();
+  return contestants.length > 0 && contestants.every((user) => user.deadline_at <= Date.now());
+}
+
+async function canSelectWinner() {
+  return !(await database.isRegistrationOpen()) && await allContestDeadlinesPassed();
+}
+
+async function processDeadlineNotifications(now = Date.now()) {
+  const due = await database.getUsersForDeadlineNotification(now);
+  let sent = 0;
+  let failed = 0;
+  for (const item of due) {
+    const leftMs = item.deadline_at - now;
+    const type = leftMs <= 60 * 60 * 1000 ? "1h" : "24h";
+    try {
+      await telegramMethod("sendMessage", {
+        chat_id: item.user_id,
+        text: type === "1h"
+          ? "Остался меньше 1 часа до конца твоего времени на украшение ёлки! Успей доделать."
+          : "До конца твоего времени на украшение ёлки осталось меньше 24 часов!"
+      });
+      await database.markDeadlineNotified(item.user_id, type);
+      sent += 1;
+    } catch (error) {
+      failed += 1;
+      console.error(`Deadline notification failed for user ${item.user_id}:`, error.message);
+    }
+  }
+  return { sent, failed };
+}
+
+function isTreePosition(x, y) {
+  if (y < 62 || y > 340) return false;
+  const maxWidth = Math.min(140, 22 + (y - 50) * 0.45);
+  return Math.abs(x - 180) <= maxWidth;
+}
+
+function validName(value) {
+  if (typeof value !== "string") return null;
+  const name = value.trim().replace(/\s+/g, " ");
+  if (name.length < 1 || name.length > 60 || /[\u0000-\u001f\u007f]/.test(name)) return null;
+  return name;
+}
+
+function participantSummary(user) {
+  const name = [user.first_name, user.last_name].filter(Boolean).join(" ");
+  const username = user.username ? `@${user.username}` : "без username";
+  const registration = user.registered ? "готов" : "не завершена";
+  return { name: name || "Имя не указано", username, registration };
+}
+
+async function statsKeyboard(users, page) {
+  const totalPages = Math.max(1, Math.ceil(users.length / ADMIN_PAGE_SIZE));
+  const safePage = Math.min(Math.max(0, page), totalPages - 1);
+  const pageUsers = users.slice(safePage * ADMIN_PAGE_SIZE, (safePage + 1) * ADMIN_PAGE_SIZE);
+  const rows = pageUsers.map((user) => {
+    const summary = participantSummary(user);
+    const label = `${summary.name} · ${summary.username}`.slice(0, 55);
+    return [
+      { text: `🎄 ${label}`, callback_data: `adm:tree:${user.user_id}` },
+      {
+        text: user.blocked ? "Разблокировать" : "Блок",
+        callback_data: `adm:block:${user.user_id}:${user.blocked ? 0 : 1}:${safePage}`
+      }
+    ];
+  });
+  const pageButtons = [];
+  if (safePage > 0) pageButtons.push({ text: "⬅️ Назад", callback_data: `adm:stats:${safePage - 1}` });
+  if (safePage < totalPages - 1) pageButtons.push({ text: "Дальше ➡️", callback_data: `adm:stats:${safePage + 1}` });
+  if (pageButtons.length) rows.push(pageButtons);
+  const registrationOpen = await database.isRegistrationOpen();
+  rows.push([{
+    text: registrationOpen ? "🔒 Закрыть регистрацию" : "🔓 Открыть регистрацию",
+    callback_data: `adm:registration:${registrationOpen ? 0 : 1}:${safePage}`
+  }]);
+  return { inline_keyboard: rows };
+}
+
+async function statsText(users) {
+  const participants = users.filter((user) => user.registered);
+  const blocked = users.filter((user) => user.blocked).length;
+  const decorated = participants.filter((user) => user.ornament_count > 0).length;
+  const pending = users.length - participants.length;
+  const registration = await database.isRegistrationOpen() ? "открыта" : "закрыта";
+  const winner = await database.getWinner();
+  return [
+    "📊 СТАТИСТИКА НОВОГОДНЕЙ ЁЛКИ",
+    `Зарегистрировались: ${participants.length}`,
+    `Ещё не заполнили форму: ${pending}`,
+    `Украсили ёлку: ${decorated}`,
+    `Заблокированы: ${blocked}`,
+    `Неразобранные жалобы: ${await database.countOpenComplaints()}`,
+    `Регистрация: ${registration}`,
+    winner ? `Победитель уже выбран: ${winner.username ? `@${winner.username}` : "без username"}` : "Победитель ещё не выбран.",
+    "",
+    "Нажми на участника, чтобы посмотреть его ёлку."
+  ].join("\n");
+}
+
+async function sendStatsPage(chatId, page = 0, messageId = null) {
+  const users = (await database.listUsers()).filter((user) => user.user_id !== ADMIN_ID);
+  const text = await statsText(users);
+  const replyMarkup = await statsKeyboard(users, page);
+  if (messageId) {
+    return telegramMethod("editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text,
+      reply_markup: replyMarkup
+    });
+  }
+  return telegramMethod("sendMessage", { chat_id: chatId, text, reply_markup: replyMarkup });
+}
+
+function complaintsKeyboard(complaints, page, total) {
+  const totalPages = Math.max(1, Math.ceil(total / COMPLAINTS_PAGE_SIZE));
+  const safePage = Math.min(Math.max(0, page), totalPages - 1);
+  const rows = complaints.map((complaint) => [{
+    text: `✅ Закрыть жалобу #${complaint.id}`,
+    callback_data: `adm:resolve:${complaint.id}:${safePage}`
+  }]);
+  const pageButtons = [];
+  if (safePage > 0) pageButtons.push({ text: "⬅️ Назад", callback_data: `adm:complaints:${safePage - 1}` });
+  if (safePage < totalPages - 1) pageButtons.push({ text: "Дальше ➡️", callback_data: `adm:complaints:${safePage + 1}` });
+  if (pageButtons.length) rows.push(pageButtons);
+  return rows.length ? { inline_keyboard: rows } : undefined;
+}
+
+function complaintPageText(complaints, total, page) {
+  if (!total) return "📩 Новых жалоб нет.";
+  const sections = complaints.map((complaint) => {
+    const summary = participantSummary(complaint);
+    const date = new Date(complaint.created_at).toLocaleString("ru-RU");
+    const body = complaint.message.length > 650 ? `${complaint.message.slice(0, 650)}…` : complaint.message;
+    return `#${complaint.id} · ${summary.name} (${summary.username}) · ${date}\n${body}`;
+  });
+  return `📩 ЖАЛОБЫ · страница ${page + 1}\n\n${sections.join("\n\n──────────\n\n")}`;
+}
+
+async function sendComplaintsPage(chatId, page = 0, messageId = null) {
+  const total = await database.countOpenComplaints();
+  const totalPages = Math.max(1, Math.ceil(total / COMPLAINTS_PAGE_SIZE));
+  const safePage = Math.min(Math.max(0, page), totalPages - 1);
+  const complaints = await database.listOpenComplaints(COMPLAINTS_PAGE_SIZE, safePage * COMPLAINTS_PAGE_SIZE);
+  const text = complaintPageText(complaints, total, safePage);
+  const replyMarkup = complaintsKeyboard(complaints, safePage, total);
+  if (messageId) {
+    return telegramMethod("editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text,
+      reply_markup: replyMarkup || { inline_keyboard: [] }
+    });
+  }
+  return telegramMethod("sendMessage", {
+    chat_id: chatId,
+    text,
+    ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+  });
+}
+
+async function sendParticipantTree(chatId, userId) {
+  const user = await database.getUser(userId);
+  if (!user || user.user_id === ADMIN_ID) throw new Error("Участник не найден.");
+  const ornaments = await database.getOrnaments(userId);
+  const summary = participantSummary(user);
+  const png = await renderTreePng(ornaments);
+  const caption = `🎄 Ёлка участника\n${summary.name} · ${summary.username}\nБаллы: ${user.points} · Украшений: ${ornaments.length}/20\nСтатус: ${user.blocked ? "заблокирован" : summary.registration}`;
+  const buttons = [];
+  if (user.registered && !user.blocked && ornaments.length > 0 && !await database.getWinner()) {
+    buttons.push({ text: "🏆 Выбрать победителем", callback_data: `adm:winner:${user.user_id}` });
+  }
+  buttons.push({ text: "↩️ К статистике", callback_data: "adm:stats:0" });
+  return telegramPhoto(chatId, png, caption, { inline_keyboard: [buttons] });
+}
+
+async function handleAdminCallback(callback) {
+  const chatId = callback.message?.chat?.id;
+  const messageId = callback.message?.message_id;
+  const parts = (callback.data || "").split(":");
+  const action = parts[1];
+
+  if (parts[0] === "quiz") {
+    const chosen = Number(parts[1]);
+    const riddle = getTodayRiddle();
+    const uid = String(callback.from.id);
+    if (quizAnswered.get(uid) === riddle.day) {
+      await telegramMethod("sendMessage", { chat_id: chatId, text: "⏳ Ты уже отвечал на загадку сегодня." });
+      return;
+    }
+    quizAnswered.set(uid, riddle.day);
+    if (chosen === riddle.correct) {
+      const updated = await database.addPoints(uid, 3);
+      await telegramMethod("sendMessage", {
+        chat_id: chatId,
+        text: `✅ Верно! Это «${riddle.options[riddle.correct]}». Тебе начислено +3 балла (всего: ${updated?.points ?? 0}).`
+      });
+    } else {
+      await telegramMethod("sendMessage", {
+        chat_id: chatId,
+        text: `❌ Не угадал! Правильный ответ: «${riddle.options[riddle.correct]}». Попробуй завтра!`
+      });
+    }
+    return;
+  }
+
+  if (action === "stats") {
+    const page = Number(parts[2]) || 0;
+    await sendStatsPage(chatId, page, callback.message?.photo?.length ? null : messageId);
+  } else if (action === "tree") {
+    await sendParticipantTree(chatId, parts[2]);
+  } else if (action === "block") {
+    const [, , userId, blockedValue, pageValue] = parts;
+    const user = await database.getUser(userId);
+    if (!user || user.user_id === ADMIN_ID) throw new Error("Участник не найден.");
+    await database.setBlocked(userId, blockedValue === "1");
+    await sendStatsPage(chatId, Number(pageValue) || 0, messageId);
+  } else if (action === "registration") {
+    const [, , openValue, pageValue] = parts;
+    await database.setRegistrationOpen(openValue === "1");
+    await sendStatsPage(chatId, Number(pageValue) || 0, messageId);
+  } else if (action === "complaints") {
+    await sendComplaintsPage(chatId, Number(parts[2]) || 0, messageId);
+  } else if (action === "resolve") {
+    await database.resolveComplaint(parts[2], Date.now(), ADMIN_ID);
+    await sendComplaintsPage(chatId, Number(parts[3]) || 0, messageId);
+  } else if (action === "winner") {
+    const userId = parts[2];
+    const user = await database.getUser(userId);
+    if (!user || !user.registered || user.blocked || (await database.getOrnaments(userId)).length === 0) {
+      throw new Error("Этот участник не подходит для выбора победителя.");
+    }
+    await database.setWinner(userId, Date.now());
+    let deliveryError = null;
+    try {
+      await telegramMethod("sendMessage", {
+        chat_id: userId,
+        text: "Поздравляем! Твоя ёлка победила в новогоднем конкурсе 🎄 Напиши организатору, чтобы узнать про секретный подарок."
+      });
+    } catch (error) {
+      deliveryError = error.message;
+      console.error("Winner notification failed:", error.message);
+    }
+    await telegramMethod("sendMessage", {
+      chat_id: chatId,
+      text: deliveryError
+        ? `🏆 Победитель выбран: ${participantSummary(user).name}. Не удалось отправить ему личное сообщение: ${deliveryError}`
+        : `🏆 Победитель выбран: ${participantSummary(user).name} (${user.username ? `@${user.username}` : "без username"}). Бот отправил ему личное сообщение.`,
+      reply_markup: adminKeyboard()
+    });
+
+    const winnerOrnaments = await database.getOrnaments(userId);
+    const winnerPng = await renderTreePng(winnerOrnaments);
+    const winnerName = participantSummary(user).name;
+    const recipients = (await database.getAllActiveUserIds()).filter((id) => id !== String(userId) && id !== ADMIN_ID);
+    for (const rid of recipients) {
+      const lb = await publicLeaderboard(rid);
+      const form = new FormData();
+      form.append("chat_id", String(rid));
+      form.append("photo", new Blob([winnerPng], { type: "image/png" }), "winner-tree.png");
+      form.append("caption", `🎉 Итоги конкурса «Украшай Елку»!\n🏆 Победитель: ${winnerName}\n📊 Твоё финальное место: ${lb.ownRank || "—"}`);
+      await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, { method: "POST", body: form }).catch(() => {});
+    }
+  }
+}
+
+async function processMessage(message) {
+  if (message.chat?.type !== "private" || !message.from) return;
+  const telegramUser = message.from;
+  const userId = String(telegramUser.id);
+  const isAdmin = userId === ADMIN_ID;
+  const text = typeof message.text === "string" ? message.text.trim() : "";
+
+  if (message.successful_payment) {
+    const payload = message.successful_payment.invoice_payload || "";
+    const [, packId, uid] = payload.split(":");
+    const pack = STARS_PACKS[packId];
+    if (pack && uid) {
+      const updated = await database.addPoints(uid, pack.points);
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: `⭐ Оплата прошла успешно! Тебе начислено +${pack.points} баллов (всего: ${updated?.points ?? 0}).`
+      });
+    }
+    return;
+  }
+
+  if (isAdmin && adminBroadcastPending && (text || message.photo)) {
+    adminBroadcastPending = false;
+    if (text === "/cancel" || text === "Отмена") {
+      await telegramMethod("sendMessage", { chat_id: message.chat.id, text: "Рассылка отменена.", reply_markup: adminKeyboard() });
+      return;
+    }
+    const recipients = await database.getAllActiveUserIds();
+    const photoId = message.photo ? message.photo[message.photo.length - 1].file_id : null;
+    const caption = message.caption || "";
+    let sent = 0;
+    let failed = 0;
+    for (const id of recipients) {
+      try {
+        if (photoId) {
+          await telegramMethod("sendPhoto", { chat_id: id, photo: photoId, caption });
+        } else {
+          await telegramMethod("sendMessage", { chat_id: id, text });
+        }
+        sent += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: `📢 Рассылка завершена.\nДоставлено: ${sent}\nОшибок: ${failed}`,
+      reply_markup: adminKeyboard()
+    });
+    return;
+  }
+
+  if (isAdmin && adminPromoPending && text) {
+    adminPromoPending = false;
+    if (text === "/cancel" || text === "Отмена") {
+      await telegramMethod("sendMessage", { chat_id: message.chat.id, text: "Создание промокода отменено.", reply_markup: adminKeyboard() });
+      return;
+    }
+    const parts = text.split(/\s+/);
+    const code = parts[0];
+    const pts = Number(parts[1]);
+    if (!code || !Number.isFinite(pts) || pts <= 0) {
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: "Неверный формат. Нажми «🎟 Промокод» и введи: КОД БАЛЛЫ (например: NEWYEAR 50)",
+        reply_markup: adminKeyboard()
+      });
+      return;
+    }
+    const created = await database.createPromo(code, pts, Date.now() + 60 * 60 * 1000);
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: `🎟 Промокод создан!\nКод: ${created.code}\nНаграда: +${created.points} баллов\nДействует: 1 час\n\nМожешь отправить его всем через «📢 Рассылка»!`,
+      reply_markup: adminKeyboard()
+    });
+    return;
+  }
+
+  if (isAdmin && text === "🎟 Промокод") {
+    adminPromoPending = true;
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: "Введи промокод и количество баллов через пробел (например: NEWYEAR 50). Он будет действовать 1 час (или /cancel):"
+    });
+    return;
+  }
+
+  if (isAdmin && text === "⏱ Активность") {
+    const users = (await database.listUsers())
+      .filter((u) => u.registered && !u.blocked)
+      .sort((a, b) => (b.activity_ms_today || 0) - (a.activity_ms_today || 0));
+    if (users.length === 0) {
+      await telegramMethod("sendMessage", { chat_id: message.chat.id, text: "Пока нет активных участников.", reply_markup: adminKeyboard() });
+      return;
+    }
+    const lines = users.slice(0, 30).map((u, i) => {
+      const ms = u.activity_ms_today || 0;
+      const mins = Math.floor(ms / 60000);
+      const secs = Math.floor((ms % 60000) / 1000);
+      const name = u.username ? `@${u.username}` : `${u.first_name || "Участник"}`.trim();
+      return `${i + 1}. ${name} — ${mins} мин ${secs} сек (${u.points} б.)`;
+    });
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: `⏱ Активность игроков сегодня:\n\n${lines.join("\n")}`,
+      reply_markup: adminKeyboard()
+    });
+    return;
+  }
+
+  if (isAdmin && text === "⭐ Отзывы") {
+    const reviews = await database.listReviews(15);
+    if (reviews.length === 0) {
+      await telegramMethod("sendMessage", { chat_id: message.chat.id, text: "⭐ Отзывов пока нет.", reply_markup: adminKeyboard() });
+      return;
+    }
+    const body = reviews.map((r, i) => {
+      const author = r.username ? `@${r.username}` : `${r.first_name || "Участник"} ${r.last_name || ""}`.trim();
+      return `${i + 1}. ${author}:\n«${r.message}»`;
+    }).join("\n\n");
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: `⭐ Последние отзывы:\n\n${body}`,
+      reply_markup: adminKeyboard()
+    });
+    return;
+  }
+
+  if (isAdmin && text === "🔗 Ссылка для группы") {
+    const username = await getBotUsername();
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: `🎄 Новогодний конкурс «Украшай Елку»!\n\nЗаходи в бота, наряжай свою ёлку, зарабатывай баллы и участвуй в розыгрыше:\n👉 https://t.me/${username}`,
+      reply_markup: adminKeyboard()
+    });
+    return;
+  }
+
+  if (isAdmin && text === "📢 Рассылка") {
+    adminBroadcastPending = true;
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: "Отправь текст объявления для всех активных участников (или /cancel для отмены)."
+    });
+    return;
+  }
+
+  if (isAdmin && text === "📥 Экспорт CSV") {
+    const rows = await database.listUsers();
+    const header = "user_id,username,first_name,last_name,points,registered,blocked";
+    const escapeCsv = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`;
+    const lines = rows.map((r) => [
+      escapeCsv(r.user_id),
+      escapeCsv(r.username || ""),
+      escapeCsv(r.first_name || ""),
+      escapeCsv(r.last_name || ""),
+      r.points,
+      r.registered ? 1 : 0,
+      r.blocked ? 1 : 0
+    ].join(","));
+    const csv = "\uFEFF" + [header, ...lines].join("\n");
+    const form = new FormData();
+    form.append("chat_id", String(message.chat.id));
+    form.append("document", new Blob([csv], { type: "text/csv;charset=utf-8" }), "participants.csv");
+    const res = await fetch(`https://api.telegram.org/bot${botToken}/sendDocument`, { method: "POST", body: form });
+    if (!res.ok) throw new Error(`sendDocument failed (${res.status})`);
+    return;
+  }
+
+  if (!isAdmin && (text === "/profile" || text === "📊 Моя статистика")) {
+    const u = await database.getUser(userId);
+    if (!u || !u.registered) {
+      await telegramMethod("sendMessage", { chat_id: message.chat.id, text: "Ты ещё не зарегистрирован. Нажми «ИГРАТЬ» в /start." });
+      return;
+    }
+    const lb = await publicLeaderboard(userId);
+    const leftMs = Math.max(0, u.deadline_at - Date.now());
+    const hours = Math.floor(leftMs / (60 * 60 * 1000));
+    const mins = Math.floor((leftMs % (60 * 60 * 1000)) / (60 * 1000));
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: `📊 Твоя статистика:\nБаллы: ${u.points}\nМесто в рейтинге: ${lb.ownRank || "—"}\nОсталось времени: ${hours} ч ${mins} мин`,
+      reply_markup: userKeyboard()
+    });
+    return;
+  }
+
+  if (!isAdmin && (text === "/top" || text === "🏆 Топ-5")) {
+    const lb = await publicLeaderboard(userId);
+    const top5 = lb.top.slice(0, 5);
+    const body = top5.length
+      ? top5.map((entry, idx) => `${idx + 1}. ${entry.username ? `@${entry.username}` : "Участник"} — ${entry.points} б.`).join("\n")
+      : "Пока нет участников в рейтинге.";
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: `🏆 Топ-5 участников:\n${body}`,
+      reply_markup: userKeyboard()
+    });
+    return;
+  }
+
+  if (!isAdmin && text === "📸 Моя ёлка") {
+    const u = await database.getUser(userId);
+    if (!u || !u.registered) {
+      await telegramMethod("sendMessage", { chat_id: message.chat.id, text: "Сначала зарегистрируйся через кнопку «ИГРАТЬ» в /start." });
+      return;
+    }
+    const ornaments = await database.getOrnaments(userId);
+    const png = await renderTreePng(ornaments);
+    const lb = await publicLeaderboard(userId);
+    const caption = `🎄 Твоя ёлка, ${u.first_name}!\nБаллы: ${u.points} · Место: ${lb.ownRank || "—"}\nУкрашений: ${ornaments.length}/${MAX_ORNAMENTS}`;
+    const form = new FormData();
+    form.append("chat_id", String(message.chat.id));
+    form.append("photo", new Blob([png], { type: "image/png" }), "my-tree.png");
+    form.append("caption", caption);
+    await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, { method: "POST", body: form });
+    return;
+  }
+
+  if (!isAdmin && text === "🎯 Загадка дня") {
+    const u = await database.getUser(userId);
+    if (!u || !u.registered) {
+      await telegramMethod("sendMessage", { chat_id: message.chat.id, text: "Сначала зарегистрируйся через кнопку «ИГРАТЬ» в /start." });
+      return;
+    }
+    const riddle = getTodayRiddle();
+    if (quizAnswered.get(userId) === riddle.day) {
+      await telegramMethod("sendMessage", { chat_id: message.chat.id, text: "⏳ Ты уже отвечал на загадку сегодня! Приходи завтра." });
+      return;
+    }
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: `🎯 Загадка дня (+3 балла):\n\n${riddle.q}`,
+      reply_markup: {
+        inline_keyboard: [riddle.options.map((opt, idx) => ({ text: opt, callback_data: `quiz:${idx}` }))]
+      }
+    });
+    return;
+  }
+
+  if (!isAdmin && reviewPending.has(userId) && text) {
+    reviewPending.delete(userId);
+    if (text === "/cancel" || text === "Отмена") {
+      await telegramMethod("sendMessage", { chat_id: message.chat.id, text: "Отправка отзыва отменена.", reply_markup: userKeyboard() });
+      return;
+    }
+    await database.addReview(userId, text.slice(0, 500), Date.now());
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: "💬 Спасибо за отзыв! Организатор сможет прочитать его.",
+      reply_markup: userKeyboard()
+    });
+    return;
+  }
+
+  if (!isAdmin && text === "💬 Оставить отзыв") {
+    reviewPending.add(userId);
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: "Напиши свой отзыв или пожелание о боте (или /cancel для отмены):"
+    });
+    return;
+  }
+
+  if (!isAdmin && text === "🎁 Пригласить друга") {
+    const username = await getBotUsername();
+    const link = `https://t.me/${username}?start=ref_${userId}`;
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: `🎁 Отправь эту ссылку другу:\n${link}\n\nКогда он зарегистрируется, ты получишь +5 баллов!`,
+      reply_markup: userKeyboard()
+    });
+    return;
+  }
+
+  if (text.startsWith("/start")) {
+    if (!isAdmin && !await database.getUser(userId) && !await database.isRegistrationOpen()) {
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: "Регистрация в новогоднем конкурсе уже закрыта."
+      });
+      return;
+    }
+    if (!isAdmin) {
+      await database.getOrCreateUser(telegramUser, Date.now());
+      const refMatch = text.match(/^\/start\s+ref_(\d+)/);
+      if (refMatch) await database.setReferrer(userId, refMatch[1]);
+    }
+    const currentUser = await database.getUser(userId);
+    if (currentUser?.blocked && !isAdmin) {
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: "Доступ к конкурсу ограничен администратором."
+      });
+      return;
+    }
+
+    const welcomeText = isAdmin
+      ? "Привет! Это панель организатора новогоднего конкурса. Используй кнопки ниже."
+      : currentUser?.registered
+        ? `С возвращением, ${currentUser.first_name}! 👇 Нажми на кнопку ниже, чтобы открыть игру.`
+        : "🎄 Добро пожаловать в «Украшай Елку»!\n\n👇 Нажми на кнопку «🎄 НАЖМИ, ЧТОБЫ ИГРАТЬ» прямо под этим сообщением, чтобы пройти быструю регистрацию и начать украшать ёлку!\n\nℹ️ Если появится белое окно с кнопкой «Visit Site» — просто нажми «Visit Site» один раз, и игра откроется.";
+
+    if (!isAdmin) {
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: welcomeText,
+        reply_markup: {
+          inline_keyboard: [[{ text: "🎄 НАЖМИ, ЧТОБЫ ИГРАТЬ", web_app: { url: webAppUrl } }]]
+        }
+      });
+      return;
+    }
+
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: welcomeText,
+      reply_markup: adminKeyboard()
+    });
+    return;
+  }
+
+  if (isAdmin && text === "📊 Статистика") {
+    await sendStatsPage(message.chat.id);
+    return;
+  }
+  if (isAdmin && text === "📩 Жалобы") {
+    await sendComplaintsPage(message.chat.id);
+    return;
+  }
+
+  if (text === "/cancel") {
+    await database.setPendingAction(userId, null);
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: "Отменил.",
+      reply_markup: isAdmin ? adminKeyboard() : userKeyboard()
+    });
+    return;
+  }
+
+  if (!isAdmin && text === "📝 Подать жалобу") {
+    const user = await database.getOrCreateUser(telegramUser, Date.now());
+    if (user.blocked) {
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: "Доступ к конкурсу ограничен администратором."
+      });
+      return;
+    }
+    await database.setPendingAction(userId, "complaint", Date.now());
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: "Напиши жалобу одним сообщением. Её увидит только организатор в разделе «Жалобы». Для отмены отправь /cancel.",
+      reply_markup: { force_reply: true, input_field_placeholder: "Текст жалобы" }
+    });
+    return;
+  }
+
+  if (await database.getPendingAction(userId) === "complaint") {
+    if (!text || text.startsWith("/")) {
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: "Отправь текст жалобы сообщением или /cancel для отмены."
+      });
+      return;
+    }
+    if (text.length > 1000) {
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: "Жалоба слишком длинная. Сократи её до 1000 символов и отправь ещё раз."
+      });
+      return;
+    }
+    await database.addComplaint(userId, text, Date.now());
+    await database.setPendingAction(userId, null);
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: "Жалоба сохранена. Её увидит только организатор, когда откроет раздел «Жалобы».",
+      reply_markup: userKeyboard()
+    });
+    return;
+  }
+
+  await telegramMethod("sendMessage", {
+    chat_id: message.chat.id,
+    text: isAdmin
+      ? "Выбери действие кнопкой ниже."
+      : "Нажми «ИГРАТЬ», чтобы открыть свою ёлку, или «Подать жалобу».",
+    reply_markup: isAdmin ? adminKeyboard() : userKeyboard()
+  });
+}
+
+app.get("/api/health", (_req, res) => res.json({
+  ok: true,
+  telegram: {
+    tokenConfigured: Boolean(botToken),
+    webhookConfigured
+  }
+}));
+
+app.get("/api/cron/deadlines", async (req, res) => {
+  const received = req.get("authorization") || "";
+  const expected = `Bearer ${cronSecret || ""}`;
+  if (!cronSecret || received.length !== expected.length
+    || !crypto.timingSafeEqual(Buffer.from(received), Buffer.from(expected))) {
+    return res.sendStatus(401);
+  }
+  try {
+    res.json(await processDeadlineNotifications());
+  } catch (error) {
+    console.error("Deadline job failed:", error.message);
+    res.status(500).json({ error: "DEADLINE_JOB_FAILED" });
+  }
+});
+
+app.post("/api/me", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  const isAdmin = user.user_id === ADMIN_ID;
+  if (!user.registered) {
+    res.json({
+      needsRegistration: !isAdmin,
+      registrationOpen: await database.isRegistrationOpen(),
+      isAdmin,
+      user: { username: user.username }
+    });
+    return;
+  }
+
+  const ornaments = await database.getOrnaments(user.user_id);
+  const winner = await database.getWinner();
+  const leaderboard = isAdmin ? null : await publicLeaderboard(user.user_id);
+  res.json({
+    needsRegistration: false,
+    isAdmin,
+    user: {
+      userId: user.user_id,
+      username: user.username,
+      firstName: user.first_name,
+      lastName: user.last_name,
+      garlandMode: user.garland_mode || "warm"
+    },
+    joinedAt: user.joined_at,
+    deadlineAt: user.deadline_at,
+    remainingMs: Math.max(0, user.deadline_at - Date.now()),
+    points: user.points,
+    activityMsToday: user.activity_ms_today,
+    activityPointsToday: Math.floor((user.activity_ms_today - user.activity_remainder_ms) / ACTIVITY_INTERVAL_MS),
+    activityCapMs: ACTIVITY_CAP_MS_PER_DAY,
+    ornamentLimit: MAX_ORNAMENTS,
+    ornaments,
+    registrationOpen: await database.isRegistrationOpen(),
+    ownRank: leaderboard?.ownRank || null,
+    leaderboard,
+    isWinner: winner?.userId === user.user_id,
+    editable: !isAdmin && user.deadline_at > Date.now()
+  });
+});
+
+const STARS_PACKS = {
+  pack_50: { id: "pack_50", points: 50, stars: 5, label: "50 баллов" },
+  pack_100: { id: "pack_100", points: 100, stars: 10, label: "100 баллов" },
+  pack_200: { id: "pack_200", points: 200, stars: 15, label: "200 баллов" },
+  pack_300: { id: "pack_300", points: 300, stars: 20, label: "300 баллов" },
+  pack_500: { id: "pack_500", points: 500, stars: 30, label: "500 баллов" },
+  pack_700: { id: "pack_700", points: 700, stars: 40, label: "700 баллов" },
+  pack_1000: { id: "pack_1000", points: 1000, stars: 50, label: "1000 баллов" }
+};
+
+app.post("/api/stars/invoice", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  const pack = STARS_PACKS[req.body?.packId];
+  if (!pack) return res.status(400).json({ error: "INVALID_PACK", message: "Пакет не найден." });
+  try {
+    const invoiceUrl = await telegramMethod("createInvoiceLink", {
+      title: `Бустер: ${pack.label}`,
+      description: `Мгновенное начисление ${pack.points} баллов в игре «Украшай Елку»`,
+      payload: `stars:${pack.id}:${user.user_id}`,
+      currency: "XTR",
+      prices: [{ label: pack.label, amount: pack.stars }]
+    });
+    res.json({ invoiceUrl });
+  } catch (error) {
+    res.status(500).json({ error: "INVOICE_FAILED", message: error.message });
+  }
+});
+
+app.post("/api/shop/buy", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  const item = SHOP_ITEMS[req.body?.itemId];
+  if (!item) return res.status(400).json({ error: "INVALID_ITEM", message: "Товар не найден." });
+  const result = await database.buyShopItem(user.user_id, item.id, item.price, item.type === "frame");
+  if (!result.ok) {
+    const msg = result.error === "NOT_ENOUGH_POINTS" ? "Недостаточно баллов!" : "Уже куплено или недоступно.";
+    return res.status(400).json({ error: result.error, message: msg });
+  }
+  res.json({
+    points: result.user.points,
+    unlockedItems: result.unlocked,
+    activeFrame: result.user.active_frame || null
+  });
+});
+
+app.post("/api/shop/equip", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  const frameId = req.body?.frameId || null;
+  const updated = await database.setActiveFrame(user.user_id, frameId);
+  if (!updated) return res.status(400).json({ error: "NOT_OWNED", message: "Сначала купи эту рамку." });
+  res.json({ activeFrame: updated.active_frame || null });
+});
+
+app.post("/api/casino/spin", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  if (!user.registered) return res.status(403).json({ error: "NOT_REGISTERED", message: "Сначала зарегистрируйся." });
+  const bet = Number(req.body?.bet);
+  if (![5, 10, 25, 50].includes(bet)) {
+    return res.status(400).json({ error: "INVALID_BET", message: "Выбери ставку: 5, 10, 25 или 50." });
+  }
+  if (user.points < bet) {
+    return res.status(400).json({ error: "NOT_ENOUGH_POINTS", message: "Недостаточно баллов для ставки!" });
+  }
+  const symbols = ["🎄", "⭐", "🎁", "❄️", "🔔"];
+  const pick = () => symbols[Math.floor(Math.random() * symbols.length)];
+  const reels = [pick(), pick(), pick()];
+  let win = 0;
+  if (reels[0] === reels[1] && reels[1] === reels[2]) {
+    win = bet * 5;
+  } else if (reels[0] === reels[1] || reels[1] === reels[2] || reels[0] === reels[2]) {
+    win = bet * 2;
+  }
+  const net = win - bet;
+  const updated = await database.addPoints(user.user_id, net);
+  res.json({ reels, win, net, points: updated.points });
+});
+
+app.post("/api/promo/redeem", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  if (!user.registered) return res.status(403).json({ error: "NOT_REGISTERED", message: "Сначала зарегистрируйся." });
+  const result = await database.redeemPromo(user.user_id, req.body?.code || "", Date.now());
+  if (!result.ok) return res.status(400).json(result);
+  res.json(result);
+});
+
+app.post("/api/snowflake/catch", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  if (!user.registered) return res.status(403).json({ error: "NOT_REGISTERED" });
+  const updated = await database.addPoints(user.user_id, 2);
+  res.json({ points: updated.points, added: 2 });
+});
+
+app.post("/api/wheel/spin", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  if (!user.registered) return res.status(403).json({ error: "NOT_REGISTERED", message: "Сначала зарегистрируйся." });
+  const roll = Math.random() * 100;
+  const prize = roll < 3 ? 50 : roll < 18 ? 10 : roll < 48 ? 5 : 1;
+  const result = await database.claimDailyBonus(user.user_id, Date.now(), prize);
+  res.json(result);
+});
+
+app.post("/api/daily-bonus", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  if (!user.registered) return res.status(403).json({ error: "NOT_REGISTERED", message: "Сначала зарегистрируйся." });
+  const result = await database.claimDailyBonus(user.user_id, Date.now());
+  res.json(result);
+});
+
+app.post("/api/register", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  if (user.user_id === ADMIN_ID) return res.status(400).json({ error: "ADMIN_ACCOUNT", message: "Аккаунт администратора не участвует в регистрации." });
+  if (user.registered) return res.status(409).json({ error: "ALREADY_REGISTERED", message: "Ты уже зарегистрирован." });
+  if (!await database.isRegistrationOpen()) return res.status(403).json({ error: "REGISTRATION_CLOSED", message: "Регистрация уже закрыта." });
+
+  const firstName = validName(req.body.firstName);
+  const lastName = validName(req.body.lastName);
+  if (!firstName || !lastName) {
+    return res.status(400).json({ error: "INVALID_NAME", message: "Введи имя и фамилию (до 60 символов каждое)." });
+  }
+  const registeredUser = await database.registerUser(user.user_id, firstName, lastName, Date.now(), CONTEST_DURATION_MS);
+  const referrerId = await database.rewardReferrerIfNeeded(user.user_id);
+  if (referrerId) {
+    telegramMethod("sendMessage", {
+      chat_id: referrerId,
+      text: "Твой друг зарегистрировался по приглашению! Тебе начислено +5 баллов."
+    }).catch(() => {});
+  }
+  let keyboardError = null;
+  try {
+    await telegramMethod("sendMessage", {
+      chat_id: user.user_id,
+      text: `Регистрация готова, ${firstName}! У тебя 3 дня на свою ёлку. Нажми «ИГРАТЬ», чтобы начать.`,
+      reply_markup: userKeyboard()
+    });
+  } catch (error) {
+    keyboardError = error.message;
+    console.error("Registration confirmation failed:", error.message);
+  }
+  res.status(201).json({
+    registered: true,
+    user: { firstName: registeredUser.first_name, lastName: registeredUser.last_name },
+    deadlineAt: registeredUser.deadline_at,
+    points: registeredUser.points,
+    keyboardError
+  });
+});
+
+app.post("/api/ornaments", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  if (user.user_id === ADMIN_ID) return res.status(403).json({ error: "ADMIN_CANNOT_PLAY", message: "Аккаунт организатора не участвует в игре." });
+  if (!user.registered) return res.status(403).json({ error: "REGISTRATION_REQUIRED", message: "Сначала заполни форму регистрации." });
+  if (user.deadline_at <= Date.now()) return res.status(409).json({ error: "TIME_EXPIRED", message: "Время украшать ёлку закончилось." });
+
+  const { kind, x, y } = req.body;
+  if (!ornamentKinds.has(kind) || !Number.isFinite(x) || !Number.isFinite(y) || !isTreePosition(x, y)) {
+    return res.status(400).json({ error: "INVALID_ORNAMENT", message: "Выбери украшение и место на ёлке." });
+  }
+  if (SHOP_ITEMS[kind]) {
+    const unlocked = JSON.parse(user.unlocked_items || "[]");
+    if (!unlocked.includes(kind)) {
+      return res.status(403).json({ error: "ITEM_LOCKED", message: `Сначала купи «${SHOP_ITEMS[kind].name}» в магазине!` });
+    }
+  }
+
+  const ornament = await database.addOrnament({
+    userId: user.user_id,
+    kind,
+    x,
+    y,
+    createdAt: Date.now(),
+    limit: MAX_ORNAMENTS
+  });
+  if (!ornament) return res.status(409).json({ error: "ORNAMENT_LIMIT", message: `Можно разместить не больше ${MAX_ORNAMENTS} украшений.` });
+  res.status(201).json({
+    ornament,
+    points: (await database.getUser(user.user_id)).points,
+    ornamentCount: (await database.getOrnaments(user.user_id)).length
+  });
+});
+
+app.delete("/api/ornaments/:ornamentId", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  if (user.user_id === ADMIN_ID || !user.registered) return res.status(403).json({ error: "NOT_ALLOWED", message: "Нельзя менять эту ёлку." });
+  if (user.deadline_at <= Date.now()) return res.status(409).json({ error: "TIME_EXPIRED", message: "Время украшать ёлку закончилось." });
+  if (!/^\d+$/.test(req.params.ornamentId)) return res.status(400).json({ error: "INVALID_ORNAMENT" });
+  const removed = await database.removeOrnament(user.user_id, req.params.ornamentId);
+  if (!removed) return res.status(404).json({ error: "ORNAMENT_NOT_FOUND", message: "Украшение не найдено на твоей ёлке." });
+  res.json({
+    points: (await database.getUser(user.user_id)).points,
+    ornaments: await database.getOrnaments(user.user_id)
+  });
+});
+
+app.post("/api/activity", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  if (user.user_id === ADMIN_ID || !user.registered) return res.status(403).json({ error: "NOT_ALLOWED", message: "Активность не засчитывается." });
+  if (req.body.active === false) {
+    await database.endActivity(user.user_id);
+    return res.json({ points: user.points, activityMsToday: user.activity_ms_today, awarded: 0 });
+  }
+  if (req.body.active !== true) return res.status(400).json({ error: "INVALID_ACTIVITY_STATE" });
+  if (user.deadline_at <= Date.now()) {
+    await database.endActivity(user.user_id);
+    return res.json({ points: user.points, activityMsToday: user.activity_ms_today, awarded: 0 });
+  }
+  const activity = await database.recordActivity(user.user_id, Date.now(), ACTIVITY_CAP_MS_PER_DAY, ACTIVITY_INTERVAL_MS);
+  res.json({
+    ...activity,
+    activityCapMs: ACTIVITY_CAP_MS_PER_DAY,
+    activityPointsToday: Math.floor((activity.activityMsToday - (await database.getUser(user.user_id)).activity_remainder_ms) / ACTIVITY_INTERVAL_MS),
+    leaderboard: await publicLeaderboard(user.user_id)
+  });
+});
+
+const GARLAND_MODES = new Set(["off", "warm", "rainbow", "twinkle"]);
+
+app.post("/api/garland", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  if (user.user_id === ADMIN_ID || !user.registered) return res.status(403).json({ error: "NOT_ALLOWED" });
+  const mode = String(req.body?.mode || "");
+  if (!GARLAND_MODES.has(mode)) return res.status(400).json({ error: "INVALID_GARLAND_MODE" });
+  await database.setGarlandMode(user.user_id, mode);
+  res.json({ garlandMode: mode });
+});
+
+app.get("/api/tree/:targetUserId", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  const target = await database.getUser(req.params.targetUserId);
+  if (!target || !target.registered || target.blocked || target.user_id === ADMIN_ID) {
+    return res.status(404).json({ error: "TREE_NOT_FOUND", message: "Ёлка не найдена." });
+  }
+  res.json({
+    userId: target.user_id,
+    username: target.username ? `@${target.username}` : "Без username",
+    points: target.points,
+    garlandMode: target.garland_mode || "warm",
+    ornaments: await database.getOrnaments(target.user_id),
+    likesCount: await database.getTreeLikesCount(target.user_id),
+    likedByMe: await database.hasLikedTree(user.user_id, target.user_id),
+    isOwn: target.user_id === user.user_id
+  });
+});
+
+app.post("/api/tree/:targetUserId/like", async (req, res) => {
+  const user = await authenticate(req, res);
+  if (!user) return;
+  if (user.user_id === ADMIN_ID || !user.registered) return res.status(403).json({ error: "NOT_ALLOWED" });
+  const target = await database.getUser(req.params.targetUserId);
+  if (!target || !target.registered || target.blocked || target.user_id === ADMIN_ID) {
+    return res.status(404).json({ error: "TREE_NOT_FOUND", message: "Ёлка не найдена." });
+  }
+  if (target.user_id === user.user_id) {
+    return res.status(400).json({ error: "CANNOT_LIKE_OWN", message: "Свою ёлку лайкать нельзя." });
+  }
+  const result = await database.likeTree(user.user_id, target.user_id, Date.now());
+  res.json({
+    ...result,
+    points: (await database.getUser(target.user_id)).points,
+    leaderboard: await publicLeaderboard(user.user_id)
+  });
+});
+
+app.post("/webhook", async (req, res) => {
+  const receivedSecret = req.get("x-telegram-bot-api-secret-token") || "";
+  if (receivedSecret.length !== webhookSecret.length
+    || !crypto.timingSafeEqual(Buffer.from(receivedSecret), Buffer.from(webhookSecret))) {
+    return res.sendStatus(401);
+  }
+
+  try {
+    if (req.body.pre_checkout_query) {
+      await telegramMethod("answerPreCheckoutQuery", {
+        pre_checkout_query_id: req.body.pre_checkout_query.id,
+        ok: true
+      });
+    }
+    if (req.body.callback_query) {
+      const callback = req.body.callback_query;
+      await telegramMethod("answerCallbackQuery", { callback_query_id: callback.id });
+      if (String(callback.from.id) !== ADMIN_ID || !callback.data?.startsWith("adm:")) return res.sendStatus(200);
+      await handleAdminCallback(callback);
+    } else if (req.body.message) {
+      await processMessage(req.body.message);
+    }
+    res.sendStatus(200);
+  } catch (error) {
+    console.error("Webhook processing failed:", error.message);
+    res.sendStatus(500);
+  }
+});
+
+if (!process.env.VERCEL) {
+app.listen(process.env.PORT || 3000, async () => {
+  const port = process.env.PORT || 3000;
+  console.log(`Server running on http://localhost:${port}`);
+  if (!botToken) {
+    console.error("BOT_TOKEN is missing. Mini App routes can run locally, but Telegram bot actions cannot work.");
+    return;
+  }
+  try {
+    try {
+      await telegramMethod("setMyName", { name: "Украшай Елку" });
+    } catch (error) {
+      console.error("Bot display name setup failed:", error.message);
+    }
+    await telegramMethod("setWebhook", {
+      url: `${publicBaseUrl}/webhook`,
+      secret_token: webhookSecret,
+      allowed_updates: ["message", "callback_query", "pre_checkout_query"]
+    });
+    webhookConfigured = true;
+    console.log("Telegram webhook configured");
+  } catch (error) {
+    console.error("Webhook setup failed:", error.message);
+  }
+
+  setInterval(async () => {
+    processDeadlineNotifications().catch((error) => console.error("Deadline job failed:", error.message));
+  }, 5 * 60 * 1000);
+});
+}
+
+export default app;

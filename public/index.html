@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#10251d">
+  <title>Украшай Елку</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <canvas id="snow-canvas" class="snow-canvas" aria-hidden="true"></canvas>
+  <main class="app-shell">
+    <header class="topbar">
+      <div class="brand-mark" aria-hidden="true">🎄</div>
+      <div class="heading">
+        <p class="eyebrow">НОВОГОДНЯЯ ИГРА</p>
+        <h1>Украшай Елку</h1>
+        <div id="ny-countdown" class="ny-countdown">⏳ До Нового года: ...</div>
+        <p id="status" class="muted">Подключаемся к Telegram...</p>
+      </div>
+      <div id="self-points" class="points-pill" hidden>20 баллов</div>
+      <button id="daily-bonus-btn" class="bonus-btn" type="button" hidden>🎁 Бонус +5</button>
+    </header>
+
+    <div id="notice" class="notice" role="status" hidden></div>
+
+    <section id="registration-view" class="panel registration-panel" hidden>
+      <span class="step-tag">ПЕРЕД ИГРОЙ · 1 МИНУТА</span>
+      <h2>Давай познакомимся</h2>
+      <p class="muted">Укажи имя и фамилию, чтобы организатор мог увидеть твою ёлку в списке участников. Эти данные видны только организатору.</p>
+      <form id="registration-form">
+        <label for="first-name">Имя</label>
+        <input id="first-name" name="firstName" autocomplete="given-name" maxlength="60" required>
+        <label for="last-name">Фамилия</label>
+        <input id="last-name" name="lastName" autocomplete="family-name" maxlength="60" required>
+        <button id="register-button" class="primary-button" type="submit">Продолжить к ёлке</button>
+      </form>
+    </section>
+
+    <section id="game-view" hidden>
+      <nav class="page-nav" aria-label="Разделы игры">
+        <button class="nav-button active" type="button" data-page="tree-page"><span>🎄</span>Ёлка</button>
+        <button class="nav-button" type="button" data-page="rating-page"><span>🏆</span>Рейтинг</button>
+        <button class="nav-button" type="button" data-page="shop-page"><span>🛒</span>Магазин</button>
+        <button class="nav-button" type="button" data-page="boost-page"><span>⭐</span>Буст</button>
+        <button class="nav-button" type="button" data-page="rules-page"><span>📜</span>Правила</button>
+      </nav>
+
+      <section id="tree-page" class="app-page">
+        <div class="tree-panel panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">ТВОЯ ЛИЧНАЯ ЁЛКА</p>
+              <h2 id="tree-title">Укрась её по-своему</h2>
+            </div>
+            <div id="timer" class="timer">Загрузка...</div>
+          </div>
+          <div class="tree-stage">
+            <svg id="tree-canvas" viewBox="0 0 360 450" role="img" aria-label="Твоя новогодняя ёлка"></svg>
+            <div class="tree-glow" aria-hidden="true"></div>
+          </div>
+          <p id="tree-hint" class="tree-hint">Выбери украшение, затем нажми на ветку.</p>
+          <div id="palette" class="palette" aria-label="Украшения"></div>
+          <div id="garland-bar" class="garland-bar" aria-label="Режим гирлянды">
+            <span class="garland-title">✨ Гирлянда:</span>
+            <button class="garland-btn" type="button" data-garland="warm">Тёплая</button>
+            <button class="garland-btn" type="button" data-garland="rainbow">Цветная</button>
+            <button class="garland-btn" type="button" data-garland="twinkle">Мерцание</button>
+            <button class="garland-btn" type="button" data-garland="off">Выкл</button>
+          </div>
+          <div class="edit-actions">
+            <span id="ornament-count">Украшений: 0 из 20</span>
+            <button id="remove-ornament" class="remove-button" type="button" hidden>Убрать выбранное</button>
+          </div>
+          <div class="score-strip">
+            <span id="activity-points">За время сегодня: 0 / 240</span>
+            <span>+1 за украшение</span>
+          </div>
+        </div>
+      </section>
+
+      <section id="rating-page" class="app-page" hidden>
+        <div class="panel content-panel">
+          <p class="eyebrow">КЛАССНЫЙ РЕЙТИНГ</p>
+          <h2>Топ участников</h2>
+          <p class="muted small">Показываем только username. Если ты ниже 15-го места, своё место видишь только ты.</p>
+          <ol id="leaderboard-list" class="leaderboard"></ol>
+          <p id="my-rank" class="my-rank"></p>
+          <div class="note-card">Нажми на участника в рейтинге, чтобы посмотреть его ёлку и подарить огонёк (+1 балл). Самую красивую ёлку отдельно выберет организатор.</div>
+        </div>
+      </section>
+
+      <div id="classmate-modal" class="modal-backdrop" hidden>
+        <div class="panel modal-card">
+          <div class="modal-head">
+            <div>
+              <p class="eyebrow">ЁЛКА ОДНОКЛАССНИКА</p>
+              <h2 id="classmate-name">Участник</h2>
+            </div>
+            <button id="close-classmate-modal" class="remove-button" type="button">Закрыть</button>
+          </div>
+          <div class="tree-stage modal-stage">
+            <svg id="classmate-tree-canvas" viewBox="0 0 360 450" role="img" aria-label="Ёлка одноклассника"></svg>
+            <div class="tree-glow" aria-hidden="true"></div>
+          </div>
+          <div class="modal-actions">
+            <span id="classmate-likes" class="muted small">Огоньков: 0</span>
+            <button id="like-classmate-tree" class="primary-button modal-like-btn" type="button">❤️ Подарить огонёк (+1 балл)</button>
+          </div>
+        </div>
+      </div>
+
+      <section id="rules-page" class="app-page" hidden>
+        <div class="panel content-panel">
+          <p class="eyebrow">ПРОСТО И ЧЕСТНО</p>
+          <h2>Правила игры</h2>
+          <ul class="rules-list">
+            <li>После регистрации у тебя есть 3 дня на украшение ёлки.</li>
+            <li>При регистрации каждый получает 20 стартовых баллов.</li>
+            <li>Каждое украшение даёт 1 балл. Если убрать игрушку, этот балл снимается.</li>
+            <li>За каждые 15 секунд в открытом Mini App начисляется 1 балл, максимум 60 минут в день.</li>
+            <li>Если ты не в топ-15, твоё место в рейтинге видишь только ты.</li>
+            <li>Победителя конкурса красоты выберет организатор после завершения конкурса.</li>
+          </ul>
+          <div class="note-card">Нужна помощь? В чате бота нажми «Подать жалобу». Её увидит только организатор.</div>
+        </div>
+      </section>
+      <section id="wheel-section" class="panel content-panel" style="margin-top:16px">
+        <p class="eyebrow">ЕЖЕДНЕВНАЯ УДАЧА</p>
+        <h2>🎡 Колесо удачи</h2>
+        <div class="wheel-box">
+          <div class="wheel-stage">
+            <div class="wheel-pointer">▼</div>
+            <div id="wheel-disc" class="wheel-disc">
+              <span class="wheel-label wl-1">1 б.</span>
+              <span class="wheel-label wl-5">5 б.</span>
+              <span class="wheel-label wl-10">10 б.</span>
+              <span class="wheel-label wl-50">50 б.</span>
+            </div>
+          </div>
+          <button id="wheel-spin-btn" class="primary-button" type="button">🎲 Крутить колесо</button>
+          <div id="wheel-result" class="muted small"></div>
+        </div>
+      </section>
+
+      <section id="promo-section" class="panel content-panel" style="margin-top:16px">
+        <p class="eyebrow">СЕКРЕТНЫЙ БОНУС</p>
+        <h2>🎟 Промокод</h2>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <input id="promo-input" type="text" placeholder="Введи промокод" style="flex:1;padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,0.2);background:rgba(0,0,0,0.25);color:#fff" />
+          <button id="promo-btn" class="primary-button" type="button" style="width:auto;padding:10px 16px">Активировать</button>
+        </div>
+        <div id="promo-msg" class="muted small" style="margin-top:6px"></div>
+      </section>
+
+      <section id="casino-section" class="panel content-panel" style="margin-top:16px">
+        <p class="eyebrow">ИСПЫТАЙ УДАЧУ</p>
+        <h2>🎰 Мини-казино</h2>
+        <div id="casino-reels" style="display:flex;justify-content:center;gap:12px;font-size:34px;margin:12px 0">
+          <span class="wheel-chip" style="padding:10px 14px">🎄</span>
+          <span class="wheel-chip" style="padding:10px 14px">⭐</span>
+          <span class="wheel-chip" style="padding:10px 14px">🎁</span>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-bottom:10px">
+          <button class="garland-btn casino-bet-btn" type="button" data-bet="5">5 б.</button>
+          <button class="garland-btn casino-bet-btn" type="button" data-bet="10">10 б.</button>
+          <button class="garland-btn casino-bet-btn" type="button" data-bet="25">25 б.</button>
+          <button class="garland-btn casino-bet-btn" type="button" data-bet="50">50 б.</button>
+        </div>
+        <div id="casino-msg" class="muted small" style="text-align:center">Выбери ставку: 2 совпадения = x2, 3 совпадения = x5!</div>
+      </section>
+
+      <section id="shop-page" class="app-page" hidden>
+        <div id="shop-section" class="panel content-panel">
+          <p class="eyebrow">РЕДКИЕ ИГРУШКИ И РАМКИ</p>
+          <h2>🛒 Магазин</h2>
+          <div id="shop-list" class="shop-list"></div>
+        </div>
+      </section>
+
+      <section id="boost-page" class="app-page" hidden>
+        <div id="stars-section" class="panel content-panel">
+          <p class="eyebrow">МГНОВЕННОЕ УСКОРЕНИЕ</p>
+          <h2>⭐ Бустеры за Telegram Stars</h2>
+          <div id="stars-list" class="stars-grid"></div>
+        </div>
+      </section>
+    </section>
+
+    <section id="admin-message" class="panel registration-panel" hidden>
+      <p class="eyebrow">ПАНЕЛЬ ОРГАНИЗАТОРА</p>
+      <h2>Управление — в чате с ботом</h2>
+      <p class="muted">Закрой Mini App и используй кнопки «Статистика» и «Жалобы» в переписке с ботом.</p>
+    </section>
+    <footer>Украшай Елку · пусть победит хорошее настроение ✨</footer>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

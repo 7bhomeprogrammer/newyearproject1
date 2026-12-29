@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, test } from "node:test";
+import { createDatabase } from "./database.js";
+
+const tempDir = mkdtempSync(path.join(os.tmpdir(), "class-tree-"));
+const database = createDatabase(path.join(tempDir, "test.sqlite"));
+after(() => {
+  database.close();
+  rmSync(tempDir, { recursive: true, force: true });
+});
+
+test("registration starts the personal 72-hour timer and grants 20 points", () => {
+  const firstSeen = database.getOrCreateUser({ id: 101, username: "first" }, 1000);
+  assert.equal(firstSeen.registered, 0);
+
+  const registered = database.registerUser(101, "First", "Player", 5000, 72 * 60 * 60 * 1000);
+  const refreshed = database.getOrCreateUser({ id: 101, username: "updated" }, 9000);
+
+  assert.equal(registered.registered, 1);
+  assert.equal(registered.points, 20);
+  assert.equal(registered.deadline_at, 5000 + 72 * 60 * 60 * 1000);
+  assert.equal(refreshed.deadline_at, registered.deadline_at);
+  assert.equal(refreshed.first_name, "First");
+  assert.equal(refreshed.username, "updated");
+});
+
+test("adding and removing an ornament adds then removes its point", () => {
+  database.getOrCreateUser({ id: 202, username: "decorator" }, 2000);
+  database.registerUser(202, "Decor", "Player", 3000, 72 * 60 * 60 * 1000);
+
+  const ornament = database.addOrnament({
+    userId: 202,
+    kind: "red-ball",
+    x: 180,
+    y: 180,
+    createdAt: 4000,
+    limit: 1
+  });
+  assert.equal(database.getUser(202).points, 21);
+  assert.equal(database.addOrnament({
+    userId: 202,
+    kind: "gold-star",
+    x: 180,
+    y: 220,
+    createdAt: 5000,
+    limit: 1
+  }), null);
+
+  assert.equal(database.removeOrnament(202, ornament.id), true);
+  assert.equal(database.removeOrnament(202, ornament.id), false);
+  assert.equal(database.getUser(202).points, 20);
+  assert.equal(database.getOrnaments(202).length, 0);
+});
+
+test("activity earns one point per 15 active seconds and respects the daily cap", () => {
+  database.getOrCreateUser({ id: 303, username: "active" }, 1000);
+  database.registerUser(303, "Active", "Player", 1000, 72 * 60 * 60 * 1000);
+
+  database.recordActivity(303, 1000, 30000, 15000);
+  database.recordActivity(303, 6000, 30000, 15000);
+  database.recordActivity(303, 11000, 30000, 15000);
+  const firstPoint = database.recordActivity(303, 16000, 30000, 15000);
+  assert.equal(firstPoint.awarded, 1);
+  assert.equal(firstPoint.points, 21);
+
+  database.recordActivity(303, 21000, 30000, 15000);
+  database.recordActivity(303, 26000, 30000, 15000);
+  const secondPoint = database.recordActivity(303, 31000, 30000, 15000);
+  assert.equal(secondPoint.awarded, 1);
+  assert.equal(secondPoint.activityMsToday, 30000);
+
+  const capped = database.recordActivity(303, 36000, 30000, 15000);
+  assert.equal(capped.awarded, 0);
+  assert.equal(capped.points, 22);
+});
+
+test("complaints remain private database records until queried and can be resolved", () => {
+  database.getOrCreateUser({ id: 404, username: "reporter" }, 1000);
+  database.registerUser(404, "Report", "Writer", 2000, 72 * 60 * 60 * 1000);
+
+  const complaint = database.addComplaint(404, "Please review this", 3000);
+  assert.equal(database.countOpenComplaints(), 1);
+  assert.equal(database.listOpenComplaints(10, 0)[0].message, "Please review this");
+  assert.equal(database.resolveComplaint(complaint.id, 4000, "2084467093"), true);
+  assert.equal(database.countOpenComplaints(), 0);
+});

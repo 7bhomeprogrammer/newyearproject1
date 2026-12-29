@@ -1,0 +1,22 @@
+{
+  "name": "telegram-stars-store",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test",
+    "configure:telegram": "node src/configure-telegram.js",
+    "migrate:sqlite": "node src/migrate-sqlite-to-neon.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "sharp": "^0.35.6"
+  }
+}

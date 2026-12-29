@@ -1,0 +1,10 @@
+node_modules/
+.vercel/
+.env
+.env.*
+!.env.example
+data/.env
+data/store.json
+data/*.sqlite
+data/*.sqlite-*
+npm-debug.log*

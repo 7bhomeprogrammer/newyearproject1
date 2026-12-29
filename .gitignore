@@ -8,3 +8,4 @@ data/store.json
 data/*.sqlite
 data/*.sqlite-*
 npm-debug.log*
+.neon

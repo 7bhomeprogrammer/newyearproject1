@@ -126,3 +126,25 @@ test("complaints remain private database records until queried and can be resolv
   assert.equal(database.resolveComplaint(complaint.id, 4000, "2084467093"), true);
   assert.equal(database.countOpenComplaints(), 0);
 });
+
+test("certificate delivery records distinguish retries from completed sends", () => {
+  database.getOrCreateUser({ id: 505, username: "certificate-user" }, 1000);
+  database.setCertificateDelivery("new-year-2027", 505, "failed", "temporary Telegram error", 2000);
+  assert.deepEqual(database.listCertificateDeliveries("new-year-2027").map(({ user_id, status }) => ({ user_id, status })), [
+    { user_id: "505", status: "failed" }
+  ]);
+
+  database.setCertificateDelivery("new-year-2027", 505, "sent", null, 3000);
+  assert.deepEqual(database.listCertificateDeliveries("new-year-2027").map(({ user_id, status }) => ({ user_id, status })), [
+    { user_id: "505", status: "sent" }
+  ]);
+});
+
+test("winner selection is final and cannot be overwritten by a stale tree button", () => {
+  database.getOrCreateUser({ id: 606, username: "winner-one" }, 1000);
+  database.getOrCreateUser({ id: 607, username: "winner-two" }, 1000);
+
+  assert.equal(database.setWinner(606, 2000), true);
+  assert.equal(database.setWinner(607, 3000), false);
+  assert.equal(database.getWinner().userId, "606");
+});

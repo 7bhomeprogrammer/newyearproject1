@@ -81,6 +81,14 @@ export function createSqliteDatabase(filePath = path.resolve("data/class-tree.sq
       reason TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS certificate_deliveries (
+      event_id TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(user_id),
+      status TEXT NOT NULL CHECK (status IN ('sent', 'failed')),
+      error TEXT,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (event_id, user_id)
+    );
     INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', '1');
   `);
 
@@ -219,6 +227,17 @@ export function createSqliteDatabase(filePath = path.resolve("data/class-tree.sq
         db.exec("ROLLBACK");
         throw error;
       }
+    },
+    listCertificateDeliveries(eventId) {
+      return db.prepare("SELECT user_id, status FROM certificate_deliveries WHERE event_id = ?").all(String(eventId));
+    },
+    setCertificateDelivery(eventId, userId, status, error, updatedAt) {
+      db.prepare(`
+        INSERT INTO certificate_deliveries (event_id, user_id, status, error, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (event_id, user_id) DO UPDATE SET
+          status = excluded.status, error = excluded.error, updated_at = excluded.updated_at
+      `).run(String(eventId), String(userId), status, error || null, updatedAt);
     },
     buyShopItem(userId, itemId, cost, isFrame = false) {
       const id = String(userId);
@@ -466,8 +485,21 @@ export function createSqliteDatabase(filePath = path.resolve("data/class-tree.sq
       db.prepare("UPDATE settings SET value = ? WHERE key = 'registration_open'").run(isOpen ? "1" : "0");
     },
     setWinner(userId, selectedAt) {
-      db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('winner_user_id', ?)").run(String(userId));
-      db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('winner_selected_at', ?)").run(String(selectedAt));
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const existing = db.prepare("SELECT value FROM settings WHERE key = 'winner_user_id'").get()?.value;
+        if (existing) {
+          db.exec("ROLLBACK");
+          return false;
+        }
+        db.prepare("INSERT INTO settings (key, value) VALUES ('winner_user_id', ?)").run(String(userId));
+        db.prepare("INSERT INTO settings (key, value) VALUES ('winner_selected_at', ?)").run(String(selectedAt));
+        db.exec("COMMIT");
+        return true;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
     },
     getWinner() {
       const userId = db.prepare("SELECT value FROM settings WHERE key = 'winner_user_id'").get()?.value;

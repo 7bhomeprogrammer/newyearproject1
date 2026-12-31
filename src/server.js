@@ -5,11 +5,20 @@ import express from "express";
 import { createDatabase } from "./database.js";
 import { renderTreePng } from "./tree-image.js";
 import { renderCertificate } from "./certificate.js";
+import { createUserRateLimiter } from "./security.js";
 
 dotenv.config({ path: path.resolve(".env") });
 dotenv.config({ path: path.resolve("data/.env"), override: false });
 
 const app = express();
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  next();
+});
 app.use(express.json({ limit: "32kb" }));
 app.use(express.static(path.resolve("public")));
 
@@ -40,6 +49,7 @@ const cronSecret = process.env.CRON_SECRET;
 if (process.env.VERCEL && !cronSecret) throw new Error("CRON_SECRET must be configured on Vercel");
 let webhookConfigured = false;
 const database = await createDatabase(process.env.DATABASE_PATH || path.resolve("data/class-tree.sqlite"));
+const apiRateLimit = createUserRateLimiter({ limit: 240, windowMs: 60 * 1000 });
 const ornamentKinds = new Set([
   "red-ball",
   "blue-ball",
@@ -74,7 +84,22 @@ const ornamentKinds = new Set([
   "golden-deer",
   "crystal-ball",
   "polar-bear",
-  "sleigh"
+  "sleigh",
+  "holly",
+  "snow-globe",
+  "penguin",
+  "fox",
+  "star-comet",
+  "pine-sprig",
+  "double-bells",
+  "peppermint",
+  "gingerbread-house",
+  "ice-crystal",
+  "striped-ball",
+  "wreath",
+  "snow-angel",
+  "tiny-train",
+  "cocoa"
 ]);
 
 const SHOP_ITEMS = {
@@ -155,6 +180,7 @@ async function telegramPhoto(chatId, photo, caption, replyMarkup) {
 let botUsername = null;
 let adminBroadcastPending = false;
 let adminPromoPending = false;
+let adminTreeDeliveryRunning = false;
 const reviewPending = new Set();
 const quizAnswered = new Map();
 const dailyRiddles = [
@@ -196,7 +222,8 @@ function adminKeyboard() {
       [{ text: "⭐ Отзывы" }, { text: "📢 Рассылка" }],
       [{ text: "📥 Экспорт CSV" }, { text: "🔗 Ссылка для группы" }],
       [{ text: "🎟 Промокод" }, { text: "⏱ Активность" }],
-      [{ text: "🎁 Компенсация баллов" }, { text: "🎓 Сертификат-превью" }]
+      [{ text: "🎁 Компенсация баллов" }, { text: "🎓 Сертификат-превью" }],
+      [{ text: "🎄 Все ёлки участников" }]
     ],
     resize_keyboard: true,
     is_persistent: true
@@ -207,6 +234,12 @@ async function authenticate(req, res) {
   const profile = validateTelegramInitData(req.get("x-telegram-init-data"));
   if (!profile) {
     res.status(401).json({ error: "INVALID_SESSION", message: "Открой Mini App через Telegram-бота." });
+    return null;
+  }
+  const rate = apiRateLimit(profile.id);
+  if (!rate.allowed) {
+    res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+    res.status(429).json({ error: "RATE_LIMITED", message: "Слишком много запросов. Попробуй немного позже." });
     return null;
   }
 
@@ -243,6 +276,12 @@ async function authenticate(req, res) {
 
 async function contestantUsers() {
   return (await database.listUsers()).filter((user) => user.user_id !== ADMIN_ID && user.registered && !user.blocked);
+}
+
+async function contestantTreesToReview() {
+  return (await database.listUsers()).filter(
+    (user) => user.user_id !== ADMIN_ID && user.registered && !user.blocked && user.ornament_count > 0
+  );
 }
 
 async function publicLeaderboard(userId) {
@@ -349,15 +388,28 @@ async function statsText(users) {
   const participants = users.filter((user) => user.registered);
   const blocked = users.filter((user) => user.blocked).length;
   const decorated = participants.filter((user) => user.ornament_count > 0).length;
+  const today = new Date().toISOString().slice(0, 10);
+  const activeToday = participants.filter(
+    (user) => !user.blocked && user.activity_day === today && user.activity_ms_today > 0
+  ).length;
   const pending = users.length - participants.length;
+  const certificates = (await database.listCertificateDeliveries("new-year-2027"))
+    .reduce((counts, delivery) => {
+      if (delivery.status === "sent") counts.sent += 1;
+      if (delivery.status === "failed") counts.failed += 1;
+      return counts;
+    }, { sent: 0, failed: 0 });
   const registration = await database.isRegistrationOpen() ? "открыта" : "закрыта";
   const winner = await database.getWinner();
   return [
     "📊 СТАТИСТИКА НОВОГОДНЕЙ ЁЛКИ",
-    `Зарегистрировались: ${participants.length}`,
+    `Участников: ${participants.length}`,
+    `Активны сегодня: ${activeToday}`,
     `Ещё не заполнили форму: ${pending}`,
     `Украсили ёлку: ${decorated}`,
     `Заблокированы: ${blocked}`,
+    `Сертификаты отправлены: ${certificates.sent}`,
+    `Ошибки доставки сертификатов: ${certificates.failed}`,
     `Неразобранные жалобы: ${await database.countOpenComplaints()}`,
     `Регистрация: ${registration}`,
     winner ? `Победитель уже выбран: ${winner.username ? `@${winner.username}` : "без username"}` : "Победитель ещё не выбран.",
@@ -482,6 +534,33 @@ async function sendParticipantTree(chatId, userId) {
   return telegramPhoto(chatId, png, caption, { inline_keyboard: [buttons] });
 }
 
+async function sendAllParticipantTrees(chatId, users) {
+  let sent = 0;
+  let failed = 0;
+  for (let index = 0; index < users.length; index += 1) {
+    const user = users[index];
+    try {
+      const current = await database.getUser(user.user_id);
+      if (!current || !current.registered || current.blocked || current.user_id === ADMIN_ID) continue;
+      const ornaments = await database.getOrnaments(user.user_id);
+      if (ornaments.length === 0) continue;
+      await sendParticipantTree(chatId, user.user_id);
+      sent += 1;
+    } catch (error) {
+      failed += 1;
+      console.error(`Admin tree delivery failed for participant ${user.user_id}:`, error.message);
+    }
+
+    if (index + 1 < users.length) await new Promise((resolve) => setTimeout(resolve, 1100));
+  }
+
+  await telegramMethod("sendMessage", {
+    chat_id: chatId,
+    text: `✅ Отправка ёлок завершена.\nОтправлено: ${sent}\nОшибок: ${failed}`,
+    reply_markup: adminKeyboard()
+  });
+}
+
 async function handleAdminCallback(callback) {
   const chatId = callback.message?.chat?.id;
   const messageId = callback.message?.message_id;
@@ -515,6 +594,51 @@ async function handleAdminCallback(callback) {
   if (action === "stats") {
     const page = Number(parts[2]) || 0;
     await sendStatsPage(chatId, page, callback.message?.photo?.length ? null : messageId);
+  } else if (action === "trees-cancel") {
+    await telegramMethod("editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text: "Отправка ёлок отменена."
+    });
+  } else if (action === "trees-send") {
+    if (adminTreeDeliveryRunning) {
+      await telegramMethod("sendMessage", { chat_id: chatId, text: "Отправка ёлок уже выполняется." });
+      return;
+    }
+    const users = await contestantTreesToReview();
+    if (adminTreeDeliveryRunning) {
+      await telegramMethod("sendMessage", { chat_id: chatId, text: "Отправка ёлок уже выполняется." });
+      return;
+    }
+    if (!users.length) {
+      await telegramMethod("editMessageText", {
+        chat_id: chatId,
+        message_id: messageId,
+        text: "Оформленных ёлок для отправки больше нет."
+      });
+      return;
+    }
+    adminTreeDeliveryRunning = true;
+    await telegramMethod("editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text: `Начинаю отправлять оформленные ёлки: ${users.length}.`
+    });
+    void sendAllParticipantTrees(chatId, users)
+      .catch(async (error) => {
+        console.error("Bulk admin tree delivery failed:", error.message);
+        try {
+          await telegramMethod("sendMessage", {
+            chat_id: chatId,
+            text: "Не удалось завершить отправку ёлок. Проверь логи сервера."
+          });
+        } catch (notificationError) {
+          console.error("Bulk tree delivery failure notification failed:", notificationError.message);
+        }
+      })
+      .finally(() => {
+        adminTreeDeliveryRunning = false;
+      });
   } else if (action === "tree") {
     await sendParticipantTree(chatId, parts[2]);
   } else if (action === "block") {
@@ -564,11 +688,16 @@ async function handleAdminCallback(callback) {
     });
   } else if (action === "winner") {
     const userId = parts[2];
+    if (await database.getWinner()) {
+      throw new Error("Победитель уже выбран. Повторно выбрать победителя нельзя.");
+    }
     const user = await database.getUser(userId);
     if (!user || !user.registered || user.blocked || (await database.getOrnaments(userId)).length === 0) {
       throw new Error("Этот участник не подходит для выбора победителя.");
     }
-    await database.setWinner(userId, Date.now());
+    if (!await database.setWinner(userId, Date.now())) {
+      throw new Error("Победитель уже выбран. Повторно выбрать победителя нельзя.");
+    }
     let deliveryError = null;
     try {
       await telegramMethod("sendMessage", {
@@ -903,7 +1032,7 @@ async function processMessage(message) {
       ? "Привет! Это панель организатора новогоднего конкурса. Используй кнопки ниже."
       : currentUser?.registered
         ? `С возвращением, ${currentUser.first_name}! 👇 Нажми на кнопку ниже, чтобы открыть игру.`
-        : "🎄 Добро пожаловать в «Украшай Елку»!\n\n👇 Нажми на кнопку «🎄 НАЖМИ, ЧТОБЫ ИГРАТЬ» прямо под этим сообщением, чтобы пройти быструю регистрацию и начать украшать ёлку!\n\nℹ️ Если появится белое окно с кнопкой «Visit Site» — просто нажми «Visit Site» один раз, и игра откроется.";
+        : "🎄 Добро пожаловать в «Украшай Елку»!\n\n👇 Нажми на кнопку «🎄 НАЖМИ, ЧТОБЫ ИГРАТЬ» прямо под этим сообщением, чтобы пройти быструю регистрацию и начать украшать ёлку!\n\nℹ️ Если игра открывается не сразу, подожди около 50 секунд и нажми кнопку ещё раз — сервер может просыпаться после простоя.\n\nЕсли появится белое окно с кнопкой «Visit Site» — нажми «Visit Site» один раз, и игра откроется.";
 
     if (!isAdmin) {
       await telegramMethod("sendMessage", {
@@ -926,6 +1055,32 @@ async function processMessage(message) {
 
   if (isAdmin && text === "📊 Статистика") {
     await sendStatsPage(message.chat.id);
+    return;
+  }
+  if (isAdmin && text === "🎄 Все ёлки участников") {
+    if (adminTreeDeliveryRunning) {
+      await telegramMethod("sendMessage", { chat_id: message.chat.id, text: "Отправка ёлок уже выполняется." });
+      return;
+    }
+    const users = await contestantTreesToReview();
+    if (!users.length) {
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: "Пока нет оформленных ёлок участников для просмотра.",
+        reply_markup: adminKeyboard()
+      });
+      return;
+    }
+    await telegramMethod("sendMessage", {
+      chat_id: message.chat.id,
+      text: `Отправить тебе все оформленные ёлки? Найдено: ${users.length}.\nБот будет присылать примерно по одной ёлке в секунду. На каждой будет кнопка выбора победителя.`,
+      reply_markup: {
+        inline_keyboard: [[
+          { text: "✅ Отправить все", callback_data: "adm:trees-send" },
+          { text: "Отмена", callback_data: "adm:trees-cancel" }
+        ]]
+      }
+    });
     return;
   }
   if (isAdmin && text === "📩 Жалобы") {

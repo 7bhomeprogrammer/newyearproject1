@@ -8,7 +8,8 @@
     "dev": "node --watch src/server.js",
     "test": "node --test",
     "configure:telegram": "node src/configure-telegram.js",
-    "migrate:sqlite": "node src/migrate-sqlite-to-neon.js"
+    "migrate:sqlite": "node src/migrate-sqlite-to-neon.js",
+    "send:certificates": "node src/send-new-year-certificates.js"
   },
   "engines": {
     "node": ">=22.13"

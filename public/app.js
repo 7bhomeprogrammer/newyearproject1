@@ -47,7 +47,22 @@ const decorations = [
   { kind: "golden-deer", label: "Золотой олень", icon: "golden-deer", text: "🦌" },
   { kind: "sleigh", label: "Волшебные сани", icon: "sleigh", text: "🛷" },
   { kind: "crystal-ball", label: "Хрустальный шар", icon: "crystal-ball", text: "🔮" },
-  { kind: "polar-bear", label: "Северный мишка", icon: "polar-bear", text: "🐻‍❄️" }
+  { kind: "polar-bear", label: "Северный мишка", icon: "polar-bear", text: "🐻‍❄️" },
+  { kind: "holly", label: "Остролист", icon: "emoji", text: "🌿" },
+  { kind: "snow-globe", label: "Снежный шар", icon: "emoji", text: "🔮" },
+  { kind: "penguin", label: "Пингвин", icon: "emoji", text: "🐧" },
+  { kind: "fox", label: "Лисёнок", icon: "emoji", text: "🦊" },
+  { kind: "star-comet", label: "Звезда-комета", icon: "emoji", text: "☄️" },
+  { kind: "pine-sprig", label: "Веточка ели", icon: "emoji", text: "🌲" },
+  { kind: "double-bells", label: "Бубенцы", icon: "emoji", text: "🔔" },
+  { kind: "peppermint", label: "Мятная конфета", icon: "emoji", text: "🍬" },
+  { kind: "gingerbread-house", label: "Пряничный домик", icon: "emoji", text: "🏠" },
+  { kind: "ice-crystal", label: "Ледяной кристалл", icon: "emoji", text: "💎" },
+  { kind: "striped-ball", label: "Полосатый шар", icon: "emoji", text: "🟠" },
+  { kind: "wreath", label: "Рождественский венок", icon: "emoji", text: "🎀" },
+  { kind: "snow-angel", label: "Снежный ангел", icon: "emoji", text: "👼" },
+  { kind: "tiny-train", label: "Новогодний поезд", icon: "emoji", text: "🚂" },
+  { kind: "cocoa", label: "Какао", icon: "emoji", text: "☕" }
 ];
 const decorationLabels = Object.fromEntries(decorations.map((item) => [item.kind, item.label]));
 
@@ -129,7 +144,22 @@ function ornamentSvg(ornament) {
     "golden-deer": `<circle cy="2" r="6.5" fill="#f59e0b" stroke="#fef08a" stroke-width="1.2"/><path d="M-3 -4l-4-6m4 6l-1-6m4 6l4-6m-4 6l1-6" stroke="#d97706" stroke-width="1.6" stroke-linecap="round"/><circle cy="3.5" r="1.8" fill="#fef08a"/>`,
     sleigh: `<path d="M-9 3h16l3-5h-14z" fill="#b91c1c" stroke="#fca5a5" stroke-width="1.2"/><path d="M-11 7h22c2 0 3-2 2-3" fill="none" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/>`,
     "crystal-ball": `<circle cy="0" r="9.5" fill="#a855f7" stroke="#f3e8ff" stroke-width="1.3" opacity=".9"/><ellipse cx="-3" cy="-3" rx="2.5" ry="3.5" fill="#fff" opacity=".65"/><rect x="-5" y="8" width="10" height="3" rx="1" fill="#f59e0b"/>`,
-    "polar-bear": `<circle cy="3" r="6.5" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/><circle cy="-4" r="4.5" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/><circle cx="-3.5" cy="-7.5" r="1.6" fill="#f8fafc"/><circle cx="3.5" cy="-7.5" r="1.6" fill="#f8fafc"/><circle cx="0" cy="-3.5" r="1" fill="#0f172a"/>`
+    "polar-bear": `<circle cy="3" r="6.5" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/><circle cy="-4" r="4.5" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/><circle cx="-3.5" cy="-7.5" r="1.6" fill="#f8fafc"/><circle cx="3.5" cy="-7.5" r="1.6" fill="#f8fafc"/><circle cx="0" cy="-3.5" r="1" fill="#0f172a"/>`,
+    holly: `<path d="M-2 2C-13 0-13-8-7-8l3 2c-2-7 5-10 8-4l1 3c5-5 11 0 7 6l-3 5-6 2z" fill="#16804a" stroke="#80c98b" stroke-width="1.3"/><path d="M-8-5l5 4M5-7 1-2m8-1-5 4" stroke="#b8e4a6" stroke-width="1"/><circle cx="-3" cy="5" r="3" fill="#e53935" stroke="#ffd0ad"/><circle cx="3" cy="7" r="3" fill="#c91f35" stroke="#ffd0ad"/><circle cx="6" cy="2" r="3" fill="#ed4b3f" stroke="#ffd0ad"/>`,
+    "snow-globe": `<path d="M-5 7h10l3 5h-16z" fill="#bf8d43" stroke="#f5d889" stroke-width="1.2"/><circle cy="-1" r="10" fill="#9de4f4" fill-opacity=".26" stroke="#e0fbff" stroke-width="1.5"/><path d="M-7 4q6-5 13 0v3h-13z" fill="#f8ffff"/><path d="M-2 3l2-4 2 4z" fill="#e4f7ff"/><circle cx="-5" cy="-4" r="1" fill="#fff"/><circle cx="5" cy="-5" r=".8" fill="#fff"/>`,
+    penguin: `<ellipse cy="2" rx="8.5" ry="11" fill="#26394a" stroke="#b9dbe5" stroke-width="1.2"/><ellipse cy="4" rx="5.5" ry="7.5" fill="#f4fbff"/><circle cx="-3" cy="-2" r="1.1" fill="#fff"/><circle cx="3" cy="-2" r="1.1" fill="#fff"/><path d="M-2 1l2-2 2 2-2 2z" fill="#ffb02e"/><path d="M-4 12h3m2 0h3" stroke="#ffb02e" stroke-width="2" stroke-linecap="round"/>`,
+    fox: `<path d="M-9-3l1-9 6 5q2-1 4 0l6-5 1 9q3 7-4 12H-5q-7-5-4-12z" fill="#e97932" stroke="#ffd1a0" stroke-width="1.2"/><path d="M-7 1q7-4 14 0v5q-7 5-14 0z" fill="#fff1d7"/><circle cx="-3" cy="-1" r="1" fill="#301b19"/><circle cx="3" cy="-1" r="1" fill="#301b19"/><path d="M-1 3h2l-1 2z" fill="#301b19"/>`,
+    "star-comet": `<path d="M-13 8 2-7 5-3l8-1-3 7 4 5-8-1-4 7-3-7z" fill="#f5d06a" stroke="#fff4ba" stroke-width="1.3"/><path d="M-11 9l8-5m-11 1 6-4" stroke="#fff0a5" stroke-width="2" stroke-linecap="round" opacity=".8"/>`,
+    "pine-sprig": `<path d="M-12 9 10-10M-7 5l-1-7m4 4 4-7m-1 4 7-2M-3 1l-7-2m11-2 2 7m-5-2 7 1m-12 4 1 6" fill="none" stroke="#4caa65" stroke-width="2" stroke-linecap="round"/><circle cx="-12" cy="9" r="2" fill="#d9b866"/>`,
+    "double-bells": `<path d="M-7-7c-4 0-6 3-6 7v3l-2 3h16l-2-3V0c0-4-2-7-6-7zM7-5c-4 0-6 3-6 7v2l-1 2h15l-2-2V2c0-4-2-7-6-7z" fill="url(#gold-ball-gradient)" stroke="#fff0b0" stroke-width="1.2"/><path d="M-9-9h4M5-7h4" stroke="#fff0b0" stroke-width="2"/><circle cx="-7" cy="7" r="1.5" fill="#fff0a8"/><circle cx="7" cy="7" r="1.5" fill="#fff0a8"/><path d="M0-11v-3" stroke="#d94745" stroke-width="2"/>`,
+    peppermint: `<circle r="10" fill="#fff8e9" stroke="#e64a4b" stroke-width="2"/><path d="M-7-7l14 14m-17-4L4 9m2-18 5 5M-9 5l5 4m3-18 3 3" stroke="#e64a4b" stroke-width="3"/><circle r="2" fill="#fff"/>`,
+    "gingerbread-house": `<path d="M-11-2 0-11 11-2v13h-22z" fill="#a96338" stroke="#f5d6a5" stroke-width="1.4"/><path d="M-13-2 0-13 13-2" fill="#fff1d8" stroke="#f4c975" stroke-width="2"/><rect x="-3" y="3" width="6" height="8" rx="2" fill="#6b3829"/><rect x="-8" y="0" width="4" height="4" fill="#9ee8f5" stroke="#fff"/><rect x="4" y="0" width="4" height="4" fill="#9ee8f5" stroke="#fff"/><circle cx="-6" cy="-4" r="1" fill="#e54b44"/><circle cx="6" cy="-4" r="1" fill="#e54b44"/>`,
+    "ice-crystal": `<path d="M0-13 3-5 10-10 7-2 14 0 7 3 10 10 3 6 0 14-3 6-10 10-7 3-14 0-7-2-10-10-3-5z" fill="#9be7f5" stroke="#e8ffff" stroke-width="1.5"/><path d="M0-8v16M-8-4l16 8m-16 0 16-8" stroke="#fff" stroke-width="1.2" opacity=".85"/>`,
+    "striped-ball": `<path d="M-3-10v-4h6v4" fill="#e1c66c" stroke="#fff0b0" stroke-width="1"/><circle cy="1" r="10" fill="#da4b51" stroke="#ffe0a2" stroke-width="1.2"/><path d="M-8-5q8 5 16 0M-9 2q9 5 18 0M-7 8q7 4 14 0" fill="none" stroke="#fff1cf" stroke-width="2"/><ellipse cx="-3" cy="-2.5" rx="2" ry="3" fill="#fff" opacity=".55"/>`,
+    wreath: `<circle r="9" fill="none" stroke="#287d47" stroke-width="5"/><path d="M-7-5q-7-2-5-7 8 0 8 6m8 11q7 2 5 7-8 0-8-6M6-6q2-7 9-5 0 8-6 8M-6 6q-2 7-9 5 0-8 6-8" fill="#3ba45b" stroke="#8bd28c" stroke-width="1"/><circle cx="-4" cy="-7" r="2" fill="#e94a42"/><circle cx="7" cy="3" r="2" fill="#e94a42"/><circle cx="-7" cy="5" r="2" fill="#f6ce63"/>`,
+    "snow-angel": `<path d="M0-2Q-13-15-13-5q0 5 9 8l-5 8h18L4 3q9-3 9-8Q13-15 0-2z" fill="#eefaff" stroke="#a9d9f3" stroke-width="1.3"/><circle cy="-6" r="4" fill="#ffe5b6" stroke="#fff3d4"/><path d="M-8 10h16" stroke="#a9d9f3" stroke-width="2"/><path d="M0-14v-2m-5 4-2-2m12 2 2-2" stroke="#f9d56e" stroke-width="1.4"/>`,
+    "tiny-train": `<rect x="-11" y="-3" width="16" height="10" rx="2" fill="#d9433d" stroke="#ffd790" stroke-width="1.2"/><rect x="5" y="0" width="7" height="7" rx="1" fill="#3c8f68" stroke="#c7edb5"/><rect x="-6" y="-8" width="5" height="6" fill="#c9433f" stroke="#ffd790"/><circle cx="-6" cy="8" r="2.5" fill="#374151" stroke="#f4d37e"/><circle cx="7" cy="8" r="2.5" fill="#374151" stroke="#f4d37e"/><path d="M-10-10h8m-2-3 2 3-2 3" fill="none" stroke="#dcecf2" stroke-width="1.3"/>`,
+    cocoa: `<path d="M-10-5h16v13q0 3-3 3h-10q-3 0-3-3z" fill="#c16b42" stroke="#f7d8a1" stroke-width="1.3"/><path d="M6-2h3q5 0 3 5-1 3-6 3" fill="none" stroke="#f7d8a1" stroke-width="2"/><path d="M-8-3h12" stroke="#5b2c20" stroke-width="3"/><path d="M-4-8q-3-3 0-6m5 6q-3-3 0-6" fill="none" stroke="#e5f7ff" stroke-width="1.3" stroke-linecap="round"/><circle cx="-5" cy="-4" r="1.2" fill="#fff2c4"/>`
   };
   const shape = shapes[ornament.kind] || shapes["red-ball"];
   const selected = id === Number(state.selectedOrnamentId);

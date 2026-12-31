@@ -28,7 +28,8 @@ const tables = [
   ["reviews", ["id", "user_id", "message", "created_at"]],
   ["promo_codes", ["code", "points", "expires_at"]],
   ["promo_redemptions", ["code", "user_id", "redeemed_at"]],
-  ["compensations", ["id", "user_id", "admin_user_id", "request_id", "amount", "reason", "created_at"]]
+  ["compensations", ["id", "user_id", "admin_user_id", "request_id", "amount", "reason", "created_at"]],
+  ["certificate_deliveries", ["event_id", "user_id", "status", "error", "updated_at"]]
 ];
 
 try {

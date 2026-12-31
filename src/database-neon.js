@@ -45,6 +45,11 @@ const schema = `
     admin_user_id TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE, amount INTEGER NOT NULL CHECK (amount > 0),
     reason TEXT NOT NULL, created_at DOUBLE PRECISION NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS certificate_deliveries (
+    event_id TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(user_id),
+    status TEXT NOT NULL CHECK (status IN ('sent', 'failed')), error TEXT,
+    updated_at DOUBLE PRECISION NOT NULL, PRIMARY KEY (event_id, user_id)
+  );
   INSERT INTO settings (key, value) VALUES ('registration_open', '1') ON CONFLICT (key) DO NOTHING;
 `;
 
@@ -142,6 +147,16 @@ export async function createNeonDatabase(connectionString) {
         duplicate: false
       };
     }),
+    listCertificateDeliveries: (eventId) => many(
+      "SELECT user_id, status FROM certificate_deliveries WHERE event_id = $1",
+      [String(eventId)]
+    ),
+    setCertificateDelivery: (eventId, userId, status, error, updatedAt) => query(`
+      INSERT INTO certificate_deliveries (event_id, user_id, status, error, updated_at)
+      VALUES ($1, $2, $3, $4, $5)
+      ON CONFLICT (event_id, user_id) DO UPDATE SET
+        status = EXCLUDED.status, error = EXCLUDED.error, updated_at = EXCLUDED.updated_at
+    `, [String(eventId), String(userId), status, error || null, updatedAt]),
     buyShopItem: (id, itemId, cost, isFrame = false) => transaction(async (client) => {
       const user = (await client.query("SELECT * FROM users WHERE user_id = $1 FOR UPDATE", [String(id)])).rows[0];
       if (!user || !user.registered || user.blocked) return { ok: false, error: "NOT_ALLOWED" };
@@ -264,10 +279,18 @@ export async function createNeonDatabase(connectionString) {
     `),
     isRegistrationOpen: async () => (await one("SELECT value FROM settings WHERE key = 'registration_open'"))?.value === "1",
     setRegistrationOpen: (isOpen) => query("UPDATE settings SET value = $1 WHERE key = 'registration_open'", [isOpen ? "1" : "0"]),
-    setWinner: async (id, selectedAt) => {
-      await query("INSERT INTO settings (key, value) VALUES ('winner_user_id', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", [String(id)]);
-      return query("INSERT INTO settings (key, value) VALUES ('winner_selected_at', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", [String(selectedAt)]);
-    },
+    setWinner: (id, selectedAt) => transaction(async (client) => {
+      const winner = await client.query(
+        "INSERT INTO settings (key, value) VALUES ('winner_user_id', $1) ON CONFLICT (key) DO NOTHING",
+        [String(id)]
+      );
+      if (!winner.rowCount) return false;
+      await client.query(
+        "INSERT INTO settings (key, value) VALUES ('winner_selected_at', $1) ON CONFLICT (key) DO NOTHING",
+        [String(selectedAt)]
+      );
+      return true;
+    }),
     getWinner: async () => {
       const id = (await one("SELECT value FROM settings WHERE key = 'winner_user_id'"))?.value;
       if (!id) return null;

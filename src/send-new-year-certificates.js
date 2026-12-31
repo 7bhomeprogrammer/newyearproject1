@@ -25,13 +25,20 @@ function isNewYearInTashkent(date) {
   return parts.year === "2027" && parts.month === "01" && parts.day === "01";
 }
 
-async function sendCertificate(user) {
-  const name = [user.first_name, user.last_name].filter(Boolean).join(" ").trim()
+async function sendCertificate(user, isOrganizer = false) {
+  const name = isOrganizer
+    ? "Организатор конкурса"
+    : [user.first_name, user.last_name].filter(Boolean).join(" ").trim()
     || (user.username ? `@${user.username}` : "Участник");
-  const image = await renderCertificate(name);
+  const image = await renderCertificate(name, { role: isOrganizer ? "organizer" : "participant" });
   const form = new FormData();
   form.set("chat_id", String(user.user_id));
-  form.set("caption", "🎄 С Новым 2027 годом! Пусть этот год принесёт радость, удачу и исполнение желаний.");
+  form.set(
+    "caption",
+    isOrganizer
+      ? "🎄 С Новым 2027 годом! Спасибо за организацию праздника и новогодней игры. Пусть этот год принесёт радость и удачу!"
+      : "🎄 С Новым 2027 годом! Пусть этот год принесёт радость, удачу и исполнение желаний."
+  );
   form.set("photo", new Blob([image], { type: "image/png" }), "new-year-certificate-2027.png");
   const response = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
     method: "POST",
@@ -53,31 +60,41 @@ try {
     const users = (await database.listUsers()).filter(
       (user) => user.user_id !== ADMIN_ID && user.registered && !user.blocked
     );
+    const recipients = [
+      ...users.map((user) => ({ user, isOrganizer: false })),
+      { user: { user_id: ADMIN_ID }, isOrganizer: true }
+    ];
     const delivered = new Set(
       (await database.listCertificateDeliveries(EVENT_ID))
         .filter((entry) => entry.status === "sent")
         .map((entry) => String(entry.user_id))
     );
-    const recipients = users.filter((user) => !delivered.has(String(user.user_id)));
+    const pendingRecipients = recipients.filter(({ user }) => !delivered.has(String(user.user_id)));
     let sent = 0;
     let failed = 0;
-    for (let index = 0; index < recipients.length; index += 25) {
-      const batch = recipients.slice(index, index + 25);
-      const results = await Promise.all(batch.map(async (user) => {
+    const failureReasons = new Map();
+    for (let index = 0; index < pendingRecipients.length; index += 25) {
+      const batch = pendingRecipients.slice(index, index + 25);
+      const results = await Promise.all(batch.map(async ({ user, isOrganizer }) => {
         try {
-          await sendCertificate(user);
+          await sendCertificate(user, isOrganizer);
           await database.setCertificateDelivery(EVENT_ID, user.user_id, "sent", null, Date.now());
-          return true;
+          return null;
         } catch (error) {
           await database.setCertificateDelivery(EVENT_ID, user.user_id, "failed", error.message.slice(0, 500), Date.now());
-          return false;
+          return error.message.slice(0, 300);
         }
       }));
-      sent += results.filter(Boolean).length;
-      failed += results.filter((result) => !result).length;
-      if (index + 25 < recipients.length) await delay(1100);
+      const errors = results.filter(Boolean);
+      sent += results.length - errors.length;
+      failed += errors.length;
+      for (const error of errors) failureReasons.set(error, (failureReasons.get(error) || 0) + 1);
+      if (index + 25 < pendingRecipients.length) await delay(1100);
     }
-    console.log(`New Year certificates: ${sent} sent, ${failed} failed, ${delivered.size} already sent.`);
+    console.log(`New Year certificates: ${sent} sent, ${failed} failed, ${delivered.size} already sent (including organizer).`);
+    if (failureReasons.size) {
+      console.log(`Failure reasons: ${[...failureReasons].map(([reason, count]) => `${reason} (${count})`).join("; ")}`);
+    }
     if (failed) process.exitCode = 1;
   }
 } finally {

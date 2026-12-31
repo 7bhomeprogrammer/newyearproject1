@@ -9,11 +9,16 @@ function escapeXml(value) {
     .replace(/'/g, "&apos;");
 }
 
-export async function renderCertificate(name, { preview = false } = {}) {
+export async function renderCertificate(name, { preview = false, role = "participant" } = {}) {
   const safeName = escapeXml(String(name).trim().slice(0, 120));
   if (!safeName) throw new TypeError("Certificate recipient name is required");
+  if (role !== "participant" && role !== "organizer") throw new TypeError("Unsupported certificate role");
 
   const nameSize = safeName.length > 35 ? 56 : safeName.length > 22 ? 68 : 82;
+  const recipientTitle = role === "organizer" ? "Уважаемый организатор, этот сертификат вручается" : "Дорогой участник, этот сертификат вручается";
+  const awardReason = role === "organizer"
+    ? "за организацию новогодней игры и создание праздничного настроения"
+    : "за участие в новогодней игре и создание праздничного настроения";
   const previewMark = preview
     ? `<g transform="rotate(-12 1010 118)"><rect x="858" y="91" width="300" height="58" rx="8" fill="#6d2330" stroke="#f1c96b" stroke-width="2"/><text x="1008" y="130" text-anchor="middle" fill="#fff1c4" font-family="Arial,sans-serif" font-size="24" font-weight="700" letter-spacing="3">ПРЕДПРОСМОТР</text></g>`
     : "";
@@ -53,10 +58,10 @@ export async function renderCertificate(name, { preview = false } = {}) {
       <text x="600" y="280" text-anchor="middle" fill="#fff4d1" font-family="Georgia,serif" font-size="64" letter-spacing="6">С НОВЫМ ГОДОМ!</text>
       <text x="600" y="333" text-anchor="middle" fill="#d8c28c" font-family="Arial,sans-serif" font-size="23" letter-spacing="5">2027</text>
       <path d="M420 365h360" stroke="url(#gold)" stroke-width="2"/>
-      <text x="600" y="418" text-anchor="middle" fill="#c8d8c8" font-family="Georgia,serif" font-size="25">Дорогой участник, этот сертификат вручается</text>
+      <text x="600" y="418" text-anchor="middle" fill="#c8d8c8" font-family="Georgia,serif" font-size="25">${recipientTitle}</text>
       <text x="600" y="525" text-anchor="middle" fill="url(#gold)" font-family="Georgia,serif" font-size="${nameSize}" font-weight="700" filter="url(#soft-shadow)">${safeName}</text>
       <path d="M250 555h700" stroke="#d7b967" stroke-opacity=".68" stroke-width="2"/>
-      <text x="600" y="605" text-anchor="middle" fill="#f0ead4" font-family="Georgia,serif" font-size="24">за участие в новогодней игре и создание праздничного настроения</text>
+      <text x="600" y="605" text-anchor="middle" fill="#f0ead4" font-family="Georgia,serif" font-size="24">${awardReason}</text>
       <text x="600" y="650" text-anchor="middle" fill="#c9d8c8" font-family="Georgia,serif" font-size="21">Пусть 2027 год принесёт радость, удачу и исполнение желаний!</text>
       <g transform="translate(600 725)">
         <circle r="39" fill="#123329" stroke="url(#gold)" stroke-width="4"/>

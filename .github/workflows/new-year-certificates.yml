@@ -1,6 +1,7 @@
 name: New Year 2027 certificates
 
 on:
+  workflow_dispatch:
   schedule:
     - cron: "55 18 31 12 *"
 

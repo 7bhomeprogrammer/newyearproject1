@@ -1,6 +1,11 @@
 name: New Year 2027 certificates
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/new-year-certificates.yml"
   workflow_dispatch:
   schedule:
     - cron: "55 18 31 12 *"

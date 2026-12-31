@@ -54,7 +54,7 @@ try {
   database = await createDatabase();
   const remainingMs = EVENT_AT - Date.now();
   if (remainingMs > 0) await delay(remainingMs);
-  if (!isNewYearInTashkent(new Date())) {
+  if (!isNewYearInTashkent(new Date()) && process.env.CERTIFICATE_MANUAL !== "true") {
     console.log("The 2027 Tashkent New Year delivery window has passed; no certificates sent.");
   } else {
     const users = (await database.listUsers()).filter(

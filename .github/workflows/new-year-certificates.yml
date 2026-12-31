@@ -16,6 +16,7 @@ jobs:
       ADMIN_ID: ${{ secrets.ADMIN_ID }}
       BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      CERTIFICATE_MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

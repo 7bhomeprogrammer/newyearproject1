@@ -155,6 +155,11 @@ export function createSqliteDatabase(filePath = path.resolve("data/class-tree.sq
       db.prepare("INSERT OR REPLACE INTO promo_codes (code, points, expires_at) VALUES (?, ?, ?)").run(clean, Number(points), expiresAt);
       return { code: clean, points: Number(points), expiresAt };
     },
+    createPromoIfAbsent(code, points, expiresAt) {
+      const clean = String(code).trim().toUpperCase();
+      const result = db.prepare("INSERT OR IGNORE INTO promo_codes (code, points, expires_at) VALUES (?, ?, ?)").run(clean, Number(points), expiresAt);
+      return result.changes ? { code: clean, points: Number(points), expiresAt } : null;
+    },
     redeemPromo(userId, code, now) {
       const id = String(userId);
       const clean = String(code).trim().toUpperCase();

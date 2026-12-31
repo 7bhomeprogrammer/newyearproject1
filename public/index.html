@@ -190,11 +190,99 @@
 
     <section id="admin-message" class="panel registration-panel" hidden>
       <p class="eyebrow">ПАНЕЛЬ ОРГАНИЗАТОРА</p>
-      <h2>Управление — в чате с ботом</h2>
-      <p class="muted">Закрой Mini App и используй кнопки «Статистика» и «Жалобы» в переписке с ботом.</p>
+      <h2>Не удалось открыть Mini App</h2>
+      <p class="muted">Попробуй перезапустить приложение или используй резервные кнопки управления в чате с ботом.</p>
+    </section>
+    <section id="admin-panel" class="admin-panel" hidden>
+      <div class="panel admin-welcome">
+        <p class="eyebrow">ЗАЩИЩЁННЫЙ ДОСТУП ОРГАНИЗАТОРА</p>
+        <h2>Панель управления</h2>
+        <p class="muted small">Рассылки и CSV-экспорт пока остаются в боте. Все изменения доступны только организатору.</p>
+      </div>
+      <nav class="page-nav admin-nav" aria-label="Разделы панели организатора">
+        <button class="nav-button active" type="button" data-admin-page="dashboard"><span>📊</span>Обзор</button>
+        <button class="nav-button" type="button" data-admin-page="participants"><span>👥</span>Участники</button>
+        <button class="nav-button" type="button" data-admin-page="complaints"><span>📩</span>Жалобы</button>
+        <button class="nav-button" type="button" data-admin-page="winner"><span>🏆</span>Ёлки / победитель</button>
+        <button class="nav-button" type="button" data-admin-page="promos"><span>🎟</span>Промокоды</button>
+      </nav>
+      <section id="admin-dashboard" class="admin-page">
+        <div class="admin-stat-grid" id="admin-stat-grid" aria-live="polite"></div>
+        <div class="panel admin-card admin-registration">
+          <div>
+            <p class="eyebrow">РЕГИСТРАЦИЯ</p>
+            <h2 id="admin-registration-state">Загружаем состояние...</h2>
+          </div>
+          <button id="admin-registration-toggle" class="primary-button" type="button" disabled>Изменить</button>
+        </div>
+      </section>
+      <section id="admin-participants" class="admin-page" hidden>
+        <div class="panel admin-card">
+          <p class="eyebrow">ПОИСК УЧАСТНИКОВ</p>
+          <label for="admin-participant-search">Имя, username или Telegram ID</label>
+          <input id="admin-participant-search" class="admin-input" type="search" maxlength="80" placeholder="Например, @username">
+          <div id="admin-participant-list" class="admin-list" aria-live="polite"></div>
+          <div class="admin-pagination">
+            <button id="admin-participant-prev" class="garland-btn" type="button">← Назад</button>
+            <span id="admin-participant-page" class="muted small"></span>
+            <button id="admin-participant-next" class="garland-btn" type="button">Дальше →</button>
+          </div>
+        </div>
+        <div id="admin-participant-detail" class="panel admin-card admin-detail" hidden>
+          <div class="admin-detail-head">
+            <div>
+              <p class="eyebrow">КАРТОЧКА УЧАСТНИКА</p>
+              <h2 id="admin-detail-name"></h2>
+              <p id="admin-detail-meta" class="muted small"></p>
+            </div>
+            <button id="admin-detail-close" class="remove-button" type="button">Закрыть</button>
+          </div>
+          <div class="admin-tree-frame"><img id="admin-detail-tree" alt="Ёлка участника"></div>
+          <div id="admin-detail-actions" class="admin-actions"></div>
+          <form id="admin-compensation-form" class="admin-form">
+            <h3>Начислить компенсацию</h3>
+            <label for="admin-compensation-amount">Баллы</label>
+            <input id="admin-compensation-amount" class="admin-input" type="number" min="1" max="2147483647" step="1" required>
+            <label for="admin-compensation-reason">Причина (до 500 символов)</label>
+            <textarea id="admin-compensation-reason" class="admin-input" maxlength="500" rows="3" required></textarea>
+            <button class="primary-button" type="submit">Начислить баллы</button>
+          </form>
+        </div>
+      </section>
+      <section id="admin-complaints" class="admin-page" hidden>
+        <div class="panel admin-card">
+          <p class="eyebrow">ОТКРЫТЫЕ ОБРАЩЕНИЯ</p>
+          <div id="admin-complaint-list" class="admin-list" aria-live="polite"></div>
+          <div class="admin-pagination">
+            <button id="admin-complaint-prev" class="garland-btn" type="button">← Назад</button>
+            <span id="admin-complaint-page" class="muted small"></span>
+            <button id="admin-complaint-next" class="garland-btn" type="button">Дальше →</button>
+          </div>
+        </div>
+      </section>
+      <section id="admin-winner" class="admin-page" hidden>
+        <div class="panel admin-card">
+          <p class="eyebrow">ОФОРМЛЕННЫЕ ЁЛКИ</p>
+          <p id="admin-winner-state" class="muted small"></p>
+          <div id="admin-winner-list" class="admin-list" aria-live="polite"></div>
+        </div>
+      </section>
+      <section id="admin-promos" class="admin-page" hidden>
+        <form id="admin-promo-form" class="panel admin-card admin-form">
+          <p class="eyebrow">НОВЫЙ ПРОМОКОД</p>
+          <h2>Промокод действует 1 час</h2>
+          <label for="admin-promo-code">Код</label>
+          <input id="admin-promo-code" class="admin-input" type="text" minlength="3" maxlength="32" pattern="[A-Za-z0-9_-]+" autocomplete="off" required>
+          <label for="admin-promo-points">Баллы</label>
+          <input id="admin-promo-points" class="admin-input" type="number" min="1" max="2147483647" step="1" required>
+          <button class="primary-button" type="submit">Создать промокод</button>
+        </form>
+      </section>
+      <p id="admin-notice" class="notice" role="status" hidden></p>
     </section>
     <footer>Украшай Елку · пусть победит хорошее настроение ✨</footer>
   </main>
+  <script src="/admin.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

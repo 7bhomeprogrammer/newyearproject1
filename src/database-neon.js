@@ -96,6 +96,14 @@ export async function createNeonDatabase(connectionString) {
       await query("INSERT INTO promo_codes (code, points, expires_at) VALUES ($1, $2, $3) ON CONFLICT (code) DO UPDATE SET points = EXCLUDED.points, expires_at = EXCLUDED.expires_at", [clean, Number(points), expiresAt]);
       return { code: clean, points: Number(points), expiresAt };
     },
+    createPromoIfAbsent: async (code, points, expiresAt) => {
+      const clean = String(code).trim().toUpperCase();
+      const result = await query(
+        "INSERT INTO promo_codes (code, points, expires_at) VALUES ($1, $2, $3) ON CONFLICT (code) DO NOTHING",
+        [clean, Number(points), expiresAt]
+      );
+      return result.rowCount ? { code: clean, points: Number(points), expiresAt } : null;
+    },
     redeemPromo: (id, code, now) => transaction(async (client) => {
       const clean = String(code).trim().toUpperCase();
       const promo = (await client.query("SELECT * FROM promo_codes WHERE code = $1 FOR UPDATE", [clean])).rows[0];

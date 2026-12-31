@@ -220,6 +220,7 @@ function userKeyboard() {
 function adminKeyboard() {
   return {
     keyboard: [
+      [{ text: "📱 Админ Mini App", web_app: { url: webAppUrl } }],
       [{ text: "📊 Статистика" }, { text: "📩 Жалобы" }],
       [{ text: "⭐ Отзывы" }, { text: "📢 Рассылка" }],
       [{ text: "📥 Экспорт CSV" }, { text: "🔗 Ссылка для группы" }],
@@ -270,6 +271,41 @@ async function authenticate(req, res) {
   return user;
 }
 
+async function authenticateAdmin(req, res) {
+  const profile = validateTelegramInitData(req.get("x-telegram-init-data"));
+  if (!profile) {
+    res.status(401).json({ error: "INVALID_SESSION", message: "Открой Mini App через Telegram-бота." });
+    return null;
+  }
+  if (String(profile.id) !== ADMIN_ID) {
+    res.status(403).json({ error: "ADMIN_REQUIRED", message: "Этот раздел доступен только организатору." });
+    return null;
+  }
+  const rate = apiRateLimit(profile.id);
+  if (!rate.allowed) {
+    res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+    res.status(429).json({ error: "RATE_LIMITED", message: "Слишком много запросов. Попробуй немного позже." });
+    return null;
+  }
+  return database.getOrCreateUser(profile, Date.now());
+}
+
+function adminRoute(name, handler) {
+  return async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const admin = await authenticateAdmin(req, res);
+      if (!admin) return;
+      await handler(req, res, admin);
+    } catch (error) {
+      console.error(`Admin Mini App ${name} failed:`, error.message);
+      if (!res.headersSent) {
+        res.status(500).json({ error: "ADMIN_ACTION_FAILED", message: "Не удалось выполнить действие. Попробуй ещё раз." });
+      }
+    }
+  };
+}
+
 async function contestantUsers() {
   return (await database.listUsers()).filter((user) => user.user_id !== ADMIN_ID && user.registered && !user.blocked);
 }
@@ -278,6 +314,39 @@ async function contestantTreesToReview() {
   return (await database.listUsers()).filter(
     (user) => user.user_id !== ADMIN_ID && user.registered && !user.blocked && user.ornament_count > 0
   );
+}
+
+async function notifyWinner(userId) {
+  try {
+    await telegramMethod("sendMessage", {
+      chat_id: userId,
+      text: "Поздравляем! Твоя ёлка победила в новогоднем конкурсе 🎄 Напиши организатору, чтобы узнать про секретный подарок."
+    });
+    return null;
+  } catch (error) {
+    console.error(`Winner notification failed for user ${userId}:`, error.message);
+    return error.message;
+  }
+}
+
+async function broadcastWinner(userId, user) {
+  const ornaments = await database.getOrnaments(userId);
+  const png = await renderTreePng(ornaments);
+  const name = participantSummary(user).name;
+  const recipients = (await database.getAllActiveUserIds())
+    .filter((id) => id !== String(userId) && id !== ADMIN_ID);
+  for (const recipientId of recipients) {
+    try {
+      const leaderboard = await publicLeaderboard(recipientId);
+      await telegramPhoto(
+        recipientId,
+        png,
+        `🎉 Итоги конкурса «Украшай Елку»!\n🏆 Победитель: ${name}\n📊 Твоё финальное место: ${leaderboard.ownRank || "—"}`
+      );
+    } catch (error) {
+      console.error(`Winner announcement failed for user ${recipientId}:`, error.message);
+    }
+  }
 }
 
 async function rewardReferrerFor(userId) {
@@ -794,16 +863,7 @@ async function handleAdminCallback(callback) {
     if (!await database.setWinner(userId, Date.now())) {
       throw new Error("Победитель уже выбран. Повторно выбрать победителя нельзя.");
     }
-    let deliveryError = null;
-    try {
-      await telegramMethod("sendMessage", {
-        chat_id: userId,
-        text: "Поздравляем! Твоя ёлка победила в новогоднем конкурсе 🎄 Напиши организатору, чтобы узнать про секретный подарок."
-      });
-    } catch (error) {
-      deliveryError = error.message;
-      console.error("Winner notification failed:", error.message);
-    }
+    const deliveryError = await notifyWinner(userId);
     await telegramMethod("sendMessage", {
       chat_id: chatId,
       text: deliveryError
@@ -811,19 +871,9 @@ async function handleAdminCallback(callback) {
         : `🏆 Победитель выбран: ${participantSummary(user).name} (${user.username ? `@${user.username}` : "без username"}). Бот отправил ему личное сообщение.`,
       reply_markup: adminKeyboard()
     });
-
-    const winnerOrnaments = await database.getOrnaments(userId);
-    const winnerPng = await renderTreePng(winnerOrnaments);
-    const winnerName = participantSummary(user).name;
-    const recipients = (await database.getAllActiveUserIds()).filter((id) => id !== String(userId) && id !== ADMIN_ID);
-    for (const rid of recipients) {
-      const lb = await publicLeaderboard(rid);
-      const form = new FormData();
-      form.append("chat_id", String(rid));
-      form.append("photo", new Blob([winnerPng], { type: "image/png" }), "winner-tree.png");
-      form.append("caption", `🎉 Итоги конкурса «Украшай Елку»!\n🏆 Победитель: ${winnerName}\n📊 Твоё финальное место: ${lb.ownRank || "—"}`);
-      await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, { method: "POST", body: form }).catch(() => {});
-    }
+    void broadcastWinner(userId, user).catch((error) => {
+      console.error("Winner broadcast failed:", error.message);
+    });
   }
 }
 
@@ -1443,6 +1493,242 @@ app.post("/api/me", async (req, res) => {
   });
 });
 
+app.get("/api/admin/overview", adminRoute("overview", async (_req, res) => {
+  const users = (await database.listUsers()).filter((user) => user.user_id !== ADMIN_ID);
+  const participants = users.filter((user) => user.registered);
+  const today = new Date().toISOString().slice(0, 10);
+  const certificates = (await database.listCertificateDeliveries("new-year-2027"))
+    .reduce((counts, delivery) => {
+      if (delivery.status === "sent") counts.sent += 1;
+      if (delivery.status === "failed") counts.failed += 1;
+      return counts;
+    }, { sent: 0, failed: 0 });
+  const winner = await database.getWinner();
+  res.json({
+    participants: participants.length,
+    pendingRegistration: users.length - participants.length,
+    activeToday: participants.filter(
+      (user) => !user.blocked && user.activity_day === today && user.activity_ms_today > 0
+    ).length,
+    blocked: users.filter((user) => user.blocked).length,
+    decorated: participants.filter((user) => user.ornament_count > 0).length,
+    referrals: users.reduce((total, user) => total + (Number(user.referral_count) || 0), 0),
+    certificates,
+    openComplaints: await database.countOpenComplaints(),
+    registrationOpen: await database.isRegistrationOpen(),
+    winner: winner ? { userId: winner.userId, username: winner.username } : null
+  });
+}));
+
+app.get("/api/admin/participants", adminRoute("participants", async (req, res) => {
+  const query = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 80).toLocaleLowerCase("ru") : "";
+  const requestedPage = Number(req.query.page);
+  const page = Number.isSafeInteger(requestedPage) && requestedPage >= 0 ? requestedPage : 0;
+  const pageSize = 10;
+  const users = (await database.listUsers())
+    .filter((user) => user.user_id !== ADMIN_ID)
+    .filter((user) => {
+      if (!query) return true;
+      const haystack = [
+        user.user_id,
+        user.username,
+        user.first_name,
+        user.last_name
+      ].filter(Boolean).join(" ").toLocaleLowerCase("ru");
+      return haystack.includes(query);
+    });
+  const totalPages = Math.max(1, Math.ceil(users.length / pageSize));
+  const safePage = Math.min(page, totalPages - 1);
+  res.json({
+    page: safePage,
+    pageSize,
+    total: users.length,
+    participants: users.slice(safePage * pageSize, (safePage + 1) * pageSize).map((user) => ({
+      userId: user.user_id,
+      username: user.username,
+      firstName: user.first_name,
+      lastName: user.last_name,
+      points: user.points,
+      registered: Boolean(user.registered),
+      blocked: Boolean(user.blocked),
+      ornamentCount: Number(user.ornament_count) || 0,
+      referralCount: Number(user.referral_count) || 0
+    }))
+  });
+}));
+
+app.get("/api/admin/participants/:userId", adminRoute("participant details", async (req, res) => {
+  if (!/^\d{1,20}$/.test(req.params.userId) || req.params.userId === ADMIN_ID) {
+    return res.status(400).json({ error: "INVALID_PARTICIPANT", message: "Участник не найден." });
+  }
+  const user = await database.getUser(req.params.userId);
+  if (!user) return res.status(404).json({ error: "NOT_FOUND", message: "Участник не найден." });
+  const ornaments = await database.getOrnaments(user.user_id);
+  res.json({
+    participant: {
+      userId: user.user_id,
+      username: user.username,
+      firstName: user.first_name,
+      lastName: user.last_name,
+      points: user.points,
+      registered: Boolean(user.registered),
+      blocked: Boolean(user.blocked),
+      ornamentCount: ornaments.length,
+      referralCount: await database.getReferralCount(user.user_id),
+      joinedAt: user.joined_at,
+      deadlineAt: user.deadline_at
+    },
+    isWinner: (await database.getWinner())?.userId === user.user_id
+  });
+}));
+
+app.get("/api/admin/participants/:userId/tree.png", adminRoute("participant tree", async (req, res) => {
+  if (!/^\d{1,20}$/.test(req.params.userId) || req.params.userId === ADMIN_ID) {
+    return res.status(400).json({ error: "INVALID_PARTICIPANT", message: "Участник не найден." });
+  }
+  const user = await database.getUser(req.params.userId);
+  if (!user) return res.status(404).json({ error: "NOT_FOUND", message: "Участник не найден." });
+  const png = await renderTreePng(await database.getOrnaments(user.user_id));
+  res.type("png").send(png);
+}));
+
+app.post("/api/admin/participants/:userId/block", adminRoute("participant blocking", async (req, res) => {
+  if (!/^\d{1,20}$/.test(req.params.userId) || req.params.userId === ADMIN_ID) {
+    return res.status(400).json({ error: "INVALID_PARTICIPANT", message: "Участник не найден." });
+  }
+  if (typeof req.body?.blocked !== "boolean") {
+    return res.status(400).json({ error: "INVALID_BLOCK_STATE", message: "Укажи новое состояние блокировки." });
+  }
+  const user = await database.setBlocked(req.params.userId, req.body.blocked);
+  if (!user) return res.status(404).json({ error: "NOT_FOUND", message: "Участник не найден." });
+  res.json({ userId: user.user_id, blocked: Boolean(user.blocked) });
+}));
+
+app.post("/api/admin/participants/:userId/compensation", adminRoute("compensation", async (req, res, admin) => {
+  if (!/^\d{1,20}$/.test(req.params.userId) || req.params.userId === ADMIN_ID) {
+    return res.status(400).json({ error: "INVALID_PARTICIPANT", message: "Участник не найден." });
+  }
+  const { amount, reason, requestId } = req.body || {};
+  if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 2147483647) {
+    return res.status(400).json({ error: "INVALID_AMOUNT", message: "Количество баллов должно быть положительным целым числом." });
+  }
+  if (typeof reason !== "string" || !reason.trim() || reason.trim().length > 500) {
+    return res.status(400).json({ error: "INVALID_REASON", message: "Укажи причину длиной до 500 символов." });
+  }
+  if (typeof requestId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
+    return res.status(400).json({ error: "INVALID_REQUEST_ID", message: "Не удалось подтвердить запрос. Обнови страницу и попробуй снова." });
+  }
+  let result;
+  try {
+    result = await database.grantCompensation({
+      userId: req.params.userId,
+      adminUserId: admin.user_id,
+      requestId,
+      amount,
+      reason: reason.trim(),
+      createdAt: Date.now()
+    });
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return res.status(400).json({ error: "POINTS_LIMIT", message: "Слишком много баллов для этого участника." });
+  }
+  if (!result) return res.status(404).json({ error: "NOT_FOUND", message: "Участник не найден." });
+  let notificationSent = result.duplicate ? null : true;
+  if (!result.duplicate) {
+    try {
+      await telegramMethod("sendMessage", {
+        chat_id: req.params.userId,
+        text: `Организатор начислил тебе компенсацию: +${amount} баллов. Текущий баланс: ${result.points}. Причина: ${reason.trim()}`
+      });
+    } catch (error) {
+      notificationSent = false;
+      console.error(`Compensation notification failed for user ${req.params.userId}:`, error.message);
+    }
+  }
+  res.json({ points: result.points, duplicate: result.duplicate, notificationSent });
+}));
+
+app.get("/api/admin/complaints", adminRoute("complaints", async (req, res) => {
+  const requestedPage = Number(req.query.page);
+  const page = Number.isSafeInteger(requestedPage) && requestedPage >= 0 ? requestedPage : 0;
+  const pageSize = COMPLAINTS_PAGE_SIZE;
+  const total = await database.countOpenComplaints();
+  const safePage = Math.min(page, Math.max(0, Math.ceil(total / pageSize) - 1));
+  const complaints = await database.listOpenComplaints(pageSize, safePage * pageSize);
+  res.json({ page: safePage, pageSize, total, complaints });
+}));
+
+app.post("/api/admin/complaints/:complaintId/resolve", adminRoute("complaint resolution", async (req, res, admin) => {
+  if (!/^\d{1,12}$/.test(req.params.complaintId)) {
+    return res.status(400).json({ error: "INVALID_COMPLAINT", message: "Жалоба не найдена." });
+  }
+  const resolved = await database.resolveComplaint(req.params.complaintId, Date.now(), admin.user_id);
+  if (!resolved) return res.status(409).json({ error: "ALREADY_RESOLVED", message: "Жалоба уже закрыта или не найдена." });
+  res.json({ resolved: true });
+}));
+
+app.post("/api/admin/promos", adminRoute("promo creation", async (req, res) => {
+  const code = typeof req.body?.code === "string" ? req.body.code.trim().toUpperCase() : "";
+  const points = req.body?.points;
+  if (!/^[A-Z0-9_-]{3,32}$/.test(code)) {
+    return res.status(400).json({ error: "INVALID_CODE", message: "Код: от 3 до 32 латинских букв, цифр, дефисов или подчёркиваний." });
+  }
+  if (!Number.isSafeInteger(points) || points <= 0 || points > 2147483647) {
+    return res.status(400).json({ error: "INVALID_POINTS", message: "Награда должна быть положительным целым числом." });
+  }
+  const promo = await database.createPromoIfAbsent(code, points, Date.now() + 60 * 60 * 1000);
+  if (!promo) {
+    return res.status(409).json({ error: "CODE_EXISTS", message: "Такой промокод уже существует. Выбери другой код." });
+  }
+  res.status(201).json(promo);
+}));
+
+app.post("/api/admin/registration", adminRoute("registration state", async (req, res) => {
+  if (typeof req.body?.open !== "boolean") {
+    return res.status(400).json({ error: "INVALID_REGISTRATION_STATE", message: "Укажи, нужно ли открыть регистрацию." });
+  }
+  await database.setRegistrationOpen(req.body.open);
+  res.json({ registrationOpen: await database.isRegistrationOpen() });
+}));
+
+app.get("/api/admin/winner-candidates", adminRoute("winner candidates", async (_req, res) => {
+  const candidates = await contestantTreesToReview();
+  res.json({
+    winner: await database.getWinner(),
+    candidates: candidates.map((user) => ({
+      userId: user.user_id,
+      username: user.username,
+      firstName: user.first_name,
+      lastName: user.last_name,
+      points: user.points,
+      ornamentCount: Number(user.ornament_count) || 0
+    }))
+  });
+}));
+
+app.post("/api/admin/winner", adminRoute("winner selection", async (req, res) => {
+  const userId = typeof req.body?.userId === "string" ? req.body.userId : "";
+  if (!/^\d{1,20}$/.test(userId) || userId === ADMIN_ID) {
+    return res.status(400).json({ error: "INVALID_PARTICIPANT", message: "Нельзя выбрать этого участника." });
+  }
+  const user = await database.getUser(userId);
+  if (!user || !user.registered || user.blocked || (await database.getOrnaments(userId)).length === 0) {
+    return res.status(400).json({ error: "INELIGIBLE_WINNER", message: "Участник не подходит для выбора победителя." });
+  }
+  if (!await database.setWinner(userId, Date.now())) {
+    return res.status(409).json({ error: "WINNER_ALREADY_SELECTED", message: "Победитель уже выбран. Повторно выбрать нельзя." });
+  }
+  const notificationError = await notifyWinner(userId);
+  void broadcastWinner(userId, user).catch((error) => {
+    console.error("Winner broadcast failed:", error.message);
+  });
+  res.status(201).json({
+    selected: true,
+    winner: { userId: user.user_id, username: user.username },
+    notificationSent: !notificationError
+  });
+}));
+
 const STARS_PACKS = {
   pack_50: { id: "pack_50", points: 50, stars: 5, label: "50 баллов" },
   pack_100: { id: "pack_100", points: 100, stars: 10, label: "100 баллов" },
@@ -1741,7 +2027,7 @@ app.post("/webhook", async (req, res) => {
   }
 });
 
-if (!process.env.VERCEL) {
+if (!process.env.VERCEL && process.env.NODE_ENV !== "test") {
 app.listen(process.env.PORT || 3000, async () => {
   const port = process.env.PORT || 3000;
   console.log(`Server running on http://localhost:${port}`);

@@ -350,7 +350,7 @@ function showPage(pageId) {
   document.querySelectorAll(".app-page").forEach((page) => {
     page.hidden = page.id !== pageId;
   });
-  document.querySelectorAll(".nav-button").forEach((button) => {
+  document.querySelectorAll(".nav-button[data-page]").forEach((button) => {
     const active = button.dataset.page === pageId;
     button.classList.toggle("active", active);
     button.setAttribute("aria-current", active ? "page" : "false");
@@ -394,13 +394,20 @@ function renderRegistration(data) {
   showNotice("");
 }
 
-function renderAdminMessage() {
+async function renderAdminMessage() {
   document.getElementById("game-view").hidden = true;
   document.getElementById("registration-view").hidden = true;
-  document.getElementById("admin-message").hidden = false;
+  document.getElementById("admin-panel").hidden = false;
   document.getElementById("self-points").hidden = true;
   document.getElementById("status").textContent = "Организатор";
   showNotice("");
+  try {
+    await window.initAdminPanel();
+  } catch (error) {
+    document.getElementById("admin-panel").hidden = true;
+    document.getElementById("admin-message").hidden = false;
+    showNotice(error.message, true);
+  }
 }
 
 function updateActivity(data) {
@@ -541,7 +548,7 @@ async function init() {
   document.getElementById("registration-form").addEventListener("submit", submitRegistration);
   document.getElementById("tree-canvas").addEventListener("click", handleTreeClick);
   document.getElementById("remove-ornament").addEventListener("click", removeSelectedOrnament);
-  document.querySelectorAll(".nav-button").forEach((button) => {
+  document.querySelectorAll(".nav-button[data-page]").forEach((button) => {
     button.addEventListener("click", () => showPage(button.dataset.page));
   });
   document.addEventListener("visibilitychange", () => {
@@ -552,7 +559,7 @@ async function init() {
 
   try {
     const data = await api("/api/me", "POST", {});
-    if (data.isAdmin) renderAdminMessage();
+    if (data.isAdmin) await renderAdminMessage();
     else if (data.needsRegistration) renderRegistration(data);
     else {
       renderGame(data);

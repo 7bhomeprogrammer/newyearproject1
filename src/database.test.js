@@ -148,3 +148,40 @@ test("winner selection is final and cannot be overwritten by a stale tree button
   assert.equal(database.setWinner(607, 3000), false);
   assert.equal(database.getWinner().userId, "606");
 });
+
+test("referral awards ten points once only after the invited friend registers", () => {
+  database.getOrCreateUser({ id: 707, username: "referrer" }, 1000);
+  const referrer = database.registerUser(707, "Referrer", "Player", 2000, 72 * 60 * 60 * 1000);
+  database.getOrCreateUser({ id: 708, username: "friend" }, 3000);
+
+  assert.equal(database.setReferrer(707, 707), false);
+  assert.equal(database.setReferrer(708, 707), true);
+  assert.equal(database.getReferralCount(707), 0);
+  assert.equal(database.rewardReferrerIfNeeded(708), null);
+
+  database.registerUser(708, "Friend", "Player", 4000, 72 * 60 * 60 * 1000);
+  assert.equal(database.rewardReferrerIfNeeded(708), "707");
+  assert.equal(database.getUser(707).points, referrer.points + 10);
+  assert.equal(database.rewardReferrerIfNeeded(708), null);
+  assert.equal(database.getUser(707).points, referrer.points + 10);
+  assert.equal(database.getReferralCount(707), 1);
+  assert.equal(database.listUsers().find((user) => user.user_id === "707").referral_count, 1);
+});
+
+test("referrals cannot be created or paid for blocked accounts", () => {
+  database.getOrCreateUser({ id: 709, username: "blocked-referrer" }, 1000);
+  database.registerUser(709, "Blocked", "Referrer", 2000, 72 * 60 * 60 * 1000);
+  database.setBlocked(709, true);
+  database.getOrCreateUser({ id: 710, username: "referred-friend" }, 3000);
+  assert.equal(database.setReferrer(710, 709), false);
+
+  database.setBlocked(709, false);
+  assert.equal(database.setReferrer(710, 709), true);
+  database.registerUser(710, "Referred", "Friend", 4000, 72 * 60 * 60 * 1000);
+  database.setBlocked(709, true);
+  assert.equal(database.rewardReferrerIfNeeded(710), null);
+  assert.equal(database.getUser(709).points, 20);
+  database.setBlocked(709, false);
+  assert.equal(database.rewardReferrerIfNeeded(710), "709");
+  assert.equal(database.getUser(709).points, 30);
+});

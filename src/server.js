@@ -257,13 +257,7 @@ async function authenticate(req, res) {
       Date.now(),
       CONTEST_DURATION_MS
     );
-    const referrerId = await database.rewardReferrerIfNeeded(user.user_id);
-    if (referrerId) {
-      telegramMethod("sendMessage", {
-        chat_id: referrerId,
-        text: "Твой друг зашёл по приглашению! Тебе начислено +5 баллов."
-      }).catch(() => {});
-    }
+    await rewardReferrerFor(user.user_id);
   }
 
   user = await database.getOrCreateUser(profile, Date.now());
@@ -282,6 +276,17 @@ async function contestantTreesToReview() {
   return (await database.listUsers()).filter(
     (user) => user.user_id !== ADMIN_ID && user.registered && !user.blocked && user.ornament_count > 0
   );
+}
+
+async function rewardReferrerFor(userId) {
+  const referrerId = await database.rewardReferrerIfNeeded(userId);
+  if (!referrerId) return;
+  void telegramMethod("sendMessage", {
+    chat_id: referrerId,
+    text: "Твой друг зарегистрировался по твоей ссылке! Тебе начислено +10 баллов 🎁"
+  }).catch((error) => {
+    console.error(`Referral reward notification failed for user ${referrerId}:`, error.message);
+  });
 }
 
 async function publicLeaderboard(userId) {
@@ -363,9 +368,9 @@ async function statsKeyboard(users, page) {
   const pageUsers = users.slice(safePage * ADMIN_PAGE_SIZE, (safePage + 1) * ADMIN_PAGE_SIZE);
   const rows = pageUsers.map((user) => {
     const summary = participantSummary(user);
-    const label = `${summary.name} · ${summary.username}`.slice(0, 55);
+    const label = `${summary.name} · ${summary.username}`.slice(0, 38);
     return [
-      { text: `🎄 ${label}`, callback_data: `adm:tree:${user.user_id}` },
+      { text: `🎄 ${label} · 🎁${Number(user.referral_count) || 0}`, callback_data: `adm:tree:${user.user_id}` },
       {
         text: user.blocked ? "Разблокировать" : "Блок",
         callback_data: `adm:block:${user.user_id}:${user.blocked ? 0 : 1}:${safePage}`
@@ -393,6 +398,7 @@ async function statsText(users) {
     (user) => !user.blocked && user.activity_day === today && user.activity_ms_today > 0
   ).length;
   const pending = users.length - participants.length;
+  const referralTotal = users.reduce((total, user) => total + (Number(user.referral_count) || 0), 0);
   const certificates = (await database.listCertificateDeliveries("new-year-2027"))
     .reduce((counts, delivery) => {
       if (delivery.status === "sent") counts.sent += 1;
@@ -408,6 +414,7 @@ async function statsText(users) {
     `Ещё не заполнили форму: ${pending}`,
     `Украсили ёлку: ${decorated}`,
     `Заблокированы: ${blocked}`,
+    `Успешные приглашения: ${referralTotal}`,
     `Сертификаты отправлены: ${certificates.sent}`,
     `Ошибки доставки сертификатов: ${certificates.failed}`,
     `Неразобранные жалобы: ${await database.countOpenComplaints()}`,
@@ -910,9 +917,10 @@ async function processMessage(message) {
     const leftMs = Math.max(0, u.deadline_at - Date.now());
     const hours = Math.floor(leftMs / (60 * 60 * 1000));
     const mins = Math.floor((leftMs % (60 * 60 * 1000)) / (60 * 1000));
+    const referralCount = await database.getReferralCount(userId);
     await telegramMethod("sendMessage", {
       chat_id: message.chat.id,
-      text: `📊 Твоя статистика:\nБаллы: ${u.points}\nМесто в рейтинге: ${lb.ownRank || "—"}\nОсталось времени: ${hours} ч ${mins} мин`,
+      text: `📊 Твоя статистика:\nБаллы: ${u.points}\nМесто в рейтинге: ${lb.ownRank || "—"}\nОсталось времени: ${hours} ч ${mins} мин\n\n🎁 Рефералы:\nПриглашённых друзей: ${referralCount}\nЗа каждого нового зарегистрированного друга — +10 баллов.`,
       reply_markup: userKeyboard()
     });
     return;
@@ -998,9 +1006,10 @@ async function processMessage(message) {
   if (!isAdmin && text === "🎁 Пригласить друга") {
     const username = await getBotUsername();
     const link = `https://t.me/${username}?start=ref_${userId}`;
+    const referralCount = await database.getReferralCount(userId);
     await telegramMethod("sendMessage", {
       chat_id: message.chat.id,
-      text: `🎁 Отправь эту ссылку другу:\n${link}\n\nКогда он зарегистрируется, ты получишь +5 баллов!`,
+      text: `🎁 Твоя ссылка-приглашение:\n${link}\n\nУспешно приглашено друзей: ${referralCount}\nЗа каждого нового друга +10 баллов после его регистрации.`,
       reply_markup: userKeyboard()
     });
     return;
@@ -1452,13 +1461,7 @@ app.post("/api/register", async (req, res) => {
     return res.status(400).json({ error: "INVALID_NAME", message: "Введи имя и фамилию (до 60 символов каждое)." });
   }
   const registeredUser = await database.registerUser(user.user_id, firstName, lastName, Date.now(), CONTEST_DURATION_MS);
-  const referrerId = await database.rewardReferrerIfNeeded(user.user_id);
-  if (referrerId) {
-    telegramMethod("sendMessage", {
-      chat_id: referrerId,
-      text: "Твой друг зарегистрировался по приглашению! Тебе начислено +5 баллов."
-    }).catch(() => {});
-  }
+  await rewardReferrerFor(user.user_id);
   let keyboardError = null;
   try {
     await telegramMethod("sendMessage", {

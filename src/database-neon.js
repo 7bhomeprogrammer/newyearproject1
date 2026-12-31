@@ -186,15 +186,41 @@ export async function createNeonDatabase(connectionString) {
     }),
     setReferrer: async (id, referrerId) => {
       if (String(id) === String(referrerId)) return false;
-      const result = await query("UPDATE users SET referred_by = $1 WHERE user_id = $2 AND registered = 0 AND referred_by IS NULL AND EXISTS (SELECT 1 FROM users WHERE user_id = $1)", [String(referrerId), String(id)]);
+      const result = await query(`
+        UPDATE users SET referred_by = $1
+        WHERE user_id = $2 AND registered = 0 AND referred_by IS NULL
+          AND EXISTS (
+            SELECT 1 FROM users referrer
+            WHERE referrer.user_id = $1 AND referrer.registered = 1 AND referrer.blocked = 0
+          )
+      `, [String(referrerId), String(id)]);
       return result.rowCount > 0;
     },
     rewardReferrerIfNeeded: (id) => transaction(async (client) => {
-      const user = (await client.query("UPDATE users SET referral_rewarded = 1 WHERE user_id = $1 AND registered = 1 AND referred_by IS NOT NULL AND referral_rewarded = 0 RETURNING referred_by", [String(id)])).rows[0];
+      const user = (await client.query(`
+        SELECT referred_by FROM users
+        WHERE user_id = $1 AND registered = 1 AND blocked = 0
+          AND referred_by IS NOT NULL AND referral_rewarded = 0
+        FOR UPDATE
+      `, [String(id)])).rows[0];
       if (!user) return null;
-      await client.query("UPDATE users SET points = points + 5 WHERE user_id = $1", [user.referred_by]);
+      const reward = await client.query(`
+        UPDATE users SET points = points + 10
+        WHERE user_id = $1 AND registered = 1 AND blocked = 0
+        RETURNING user_id
+      `, [user.referred_by]);
+      if (!reward.rowCount) return null;
+      const marked = await client.query(`
+        UPDATE users SET referral_rewarded = 1
+        WHERE user_id = $1 AND referral_rewarded = 0
+      `, [String(id)]);
+      if (!marked.rowCount) throw new Error("Referral reward was concurrently processed; transaction rolled back.");
       return user.referred_by;
     }),
+    getReferralCount: async (id) => Number((await one(`
+      SELECT COUNT(*) AS count FROM users
+      WHERE referred_by = $1 AND registered = 1 AND referral_rewarded = 1
+    `, [String(id)])).count),
     getUsersForDeadlineNotification: (now) => many(`
       SELECT user_id, deadline_at, notified_24h, notified_1h FROM users
       WHERE registered = 1 AND blocked = 0 AND deadline_at > $1
@@ -273,7 +299,11 @@ export async function createNeonDatabase(connectionString) {
     resolveComplaint: async (id, now, adminId) => (await query("UPDATE complaints SET status = 'resolved', resolved_at = $1, resolved_by = $2 WHERE id = $3 AND status = 'open'", [now, String(adminId), Number(id)])).rowCount > 0,
     setBlocked: (id, blocked) => one("UPDATE users SET blocked = $1 WHERE user_id = $2 RETURNING *", [blocked ? 1 : 0, String(id)]),
     listUsers: () => many(`
-      SELECT u.*, COUNT(o.id)::INTEGER AS ornament_count FROM users u
+      SELECT u.*, COUNT(o.id)::INTEGER AS ornament_count,
+        (SELECT COUNT(*)::INTEGER FROM users invited
+         WHERE invited.referred_by = u.user_id
+           AND invited.registered = 1 AND invited.referral_rewarded = 1) AS referral_count
+      FROM users u
       LEFT JOIN ornaments o ON o.user_id = u.user_id GROUP BY u.user_id
       ORDER BY u.points DESC, u.joined_at ASC, u.user_id ASC
     `),

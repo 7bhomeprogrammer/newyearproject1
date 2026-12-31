@@ -284,19 +284,39 @@ export function createSqliteDatabase(filePath = path.resolve("data/class-tree.sq
       const id = String(userId);
       const refId = String(referrerId);
       if (id === refId) return false;
-      const user = findUser.get(id);
-      const referrer = findUser.get(refId);
-      if (!user || !referrer || user.registered || user.referred_by) return false;
-      db.prepare("UPDATE users SET referred_by = ? WHERE user_id = ?").run(refId, id);
-      return true;
+      const result = db.prepare(`
+        UPDATE users SET referred_by = ?
+        WHERE user_id = ? AND registered = 0 AND referred_by IS NULL
+          AND EXISTS (
+            SELECT 1 FROM users referrer
+            WHERE referrer.user_id = ? AND referrer.registered = 1 AND referrer.blocked = 0
+          )
+      `).run(refId, id, refId);
+      return result.changes > 0;
     },
     rewardReferrerIfNeeded(userId) {
       const id = String(userId);
-      const user = findUser.get(id);
-      if (!user || !user.registered || !user.referred_by || user.referral_rewarded) return null;
-      db.prepare("UPDATE users SET referral_rewarded = 1 WHERE user_id = ?").run(id);
-      db.prepare("UPDATE users SET points = points + 5 WHERE user_id = ?").run(user.referred_by);
-      return user.referred_by;
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const user = findUser.get(id);
+        const referrer = user?.referred_by ? findUser.get(user.referred_by) : null;
+        if (!user || !user.registered || user.blocked || !referrer
+          || !referrer.registered || referrer.blocked || user.referral_rewarded) {
+          db.exec("COMMIT");
+          return null;
+        }
+        const reward = db.prepare("UPDATE users SET points = points + 10 WHERE user_id = ?").run(user.referred_by);
+        if (!reward.changes) {
+          db.exec("ROLLBACK");
+          return null;
+        }
+        db.prepare("UPDATE users SET referral_rewarded = 1 WHERE user_id = ?").run(id);
+        db.exec("COMMIT");
+        return user.referred_by;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
     },
     getUsersForDeadlineNotification(now) {
       const oneHour = 60 * 60 * 1000;
@@ -472,11 +492,20 @@ export function createSqliteDatabase(filePath = path.resolve("data/class-tree.sq
     },
     listUsers() {
       return db.prepare(`
-        SELECT u.*, COUNT(o.id) AS ornament_count
+        SELECT u.*, COUNT(o.id) AS ornament_count,
+          (SELECT COUNT(*) FROM users invited
+           WHERE invited.referred_by = u.user_id
+             AND invited.registered = 1 AND invited.referral_rewarded = 1) AS referral_count
         FROM users u LEFT JOIN ornaments o ON o.user_id = u.user_id
         GROUP BY u.user_id
         ORDER BY u.points DESC, u.joined_at ASC, u.user_id ASC
       `).all();
+    },
+    getReferralCount(userId) {
+      return db.prepare(`
+        SELECT COUNT(*) AS count FROM users
+        WHERE referred_by = ? AND registered = 1 AND referral_rewarded = 1
+      `).get(String(userId)).count;
     },
     isRegistrationOpen() {
       return db.prepare("SELECT value FROM settings WHERE key = 'registration_open'").get()?.value === "1";

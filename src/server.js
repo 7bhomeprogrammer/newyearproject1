@@ -179,6 +179,8 @@ async function telegramPhoto(chatId, photo, caption, replyMarkup) {
 
 let botUsername = null;
 let adminBroadcastPending = false;
+let adminBroadcastDraft = null;
+let adminBroadcastRunning = false;
 let adminPromoPending = false;
 let adminTreeDeliveryRunning = false;
 const reviewPending = new Set();
@@ -568,6 +570,35 @@ async function sendAllParticipantTrees(chatId, users) {
   });
 }
 
+async function deliverAdminBroadcast(draft) {
+  const recipients = (await database.getAllActiveUserIds())
+    .filter((id) => String(id) !== ADMIN_ID);
+  let sent = 0;
+  let failed = 0;
+  for (const id of recipients) {
+    try {
+      if (draft.photoId) {
+        await telegramMethod("sendPhoto", {
+          chat_id: id,
+          photo: draft.photoId,
+          ...(draft.caption ? { caption: draft.caption } : {})
+        });
+      } else {
+        await telegramMethod("sendMessage", { chat_id: id, text: draft.text });
+      }
+      sent += 1;
+    } catch (error) {
+      failed += 1;
+      console.error(`Admin broadcast delivery failed for user ${id}:`, error.message);
+    }
+  }
+  await telegramMethod("sendMessage", {
+    chat_id: draft.chatId,
+    text: `📢 Рассылка завершена.\nДоставлено: ${sent}\nОшибок: ${failed}`,
+    reply_markup: adminKeyboard()
+  });
+}
+
 async function handleAdminCallback(callback) {
   const chatId = callback.message?.chat?.id;
   const messageId = callback.message?.message_id;
@@ -598,7 +629,65 @@ async function handleAdminCallback(callback) {
     return;
   }
 
-  if (action === "stats") {
+  if (action === "broadcast-cancel") {
+    if (!adminBroadcastDraft || String(adminBroadcastDraft.chatId) !== String(chatId)) {
+      await telegramMethod("editMessageText", {
+        chat_id: chatId,
+        message_id: messageId,
+        text: "Черновик рассылки уже отменён или не найден."
+      });
+      return;
+    }
+    adminBroadcastDraft = null;
+    await telegramMethod("editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text: "Рассылка отменена."
+    });
+  } else if (action === "broadcast-confirm") {
+    if (!adminBroadcastDraft || String(adminBroadcastDraft.chatId) !== String(chatId)) {
+      await telegramMethod("editMessageText", {
+        chat_id: chatId,
+        message_id: messageId,
+        text: "Черновик рассылки уже обработан или не найден."
+      });
+      return;
+    }
+    if (adminBroadcastRunning) {
+      await telegramMethod("sendMessage", { chat_id: chatId, text: "Другая рассылка уже выполняется." });
+      return;
+    }
+    const draft = adminBroadcastDraft;
+    adminBroadcastDraft = null;
+    adminBroadcastRunning = true;
+    try {
+      await telegramMethod("editMessageText", {
+        chat_id: chatId,
+        message_id: messageId,
+        text: "✅ Рассылка подтверждена и запущена."
+      });
+    } catch (error) {
+      adminBroadcastDraft = draft;
+      adminBroadcastRunning = false;
+      throw error;
+    }
+    void deliverAdminBroadcast(draft)
+      .catch(async (error) => {
+        console.error("Admin broadcast failed:", error.message);
+        try {
+          await telegramMethod("sendMessage", {
+            chat_id: draft.chatId,
+            text: "Не удалось завершить рассылку. Проверь логи сервера.",
+            reply_markup: adminKeyboard()
+          });
+        } catch (notificationError) {
+          console.error("Admin broadcast failure notification failed:", notificationError.message);
+        }
+      })
+      .finally(() => {
+        adminBroadcastRunning = false;
+      });
+  } else if (action === "stats") {
     const page = Number(parts[2]) || 0;
     await sendStatsPage(chatId, page, callback.message?.photo?.length ? null : messageId);
   } else if (action === "trees-cancel") {
@@ -765,28 +854,38 @@ async function processMessage(message) {
       await telegramMethod("sendMessage", { chat_id: message.chat.id, text: "Рассылка отменена.", reply_markup: adminKeyboard() });
       return;
     }
-    const recipients = await database.getAllActiveUserIds();
-    const photoId = message.photo ? message.photo[message.photo.length - 1].file_id : null;
-    const caption = message.caption || "";
-    let sent = 0;
-    let failed = 0;
-    for (const id of recipients) {
-      try {
-        if (photoId) {
-          await telegramMethod("sendPhoto", { chat_id: id, photo: photoId, caption });
-        } else {
-          await telegramMethod("sendMessage", { chat_id: id, text });
-        }
-        sent += 1;
-      } catch {
-        failed += 1;
+    const draft = {
+      chatId: message.chat.id,
+      text: message.photo ? "" : text,
+      photoId: message.photo ? message.photo[message.photo.length - 1].file_id : null,
+      caption: typeof message.caption === "string" ? message.caption : ""
+    };
+    adminBroadcastDraft = draft;
+    try {
+      if (draft.photoId) {
+        await telegramMethod("sendPhoto", {
+          chat_id: message.chat.id,
+          photo: draft.photoId,
+          ...(draft.caption ? { caption: draft.caption } : {})
+        });
+      } else {
+        await telegramMethod("sendMessage", { chat_id: message.chat.id, text: draft.text });
       }
+      const recipients = (await database.getAllActiveUserIds()).filter((id) => String(id) !== ADMIN_ID);
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: `Предпросмотр рассылки выше.\nПолучателей: ${recipients.length}\nОтправить всем?`,
+        reply_markup: {
+          inline_keyboard: [[
+            { text: "✅ Подтвердить", callback_data: "adm:broadcast-confirm" },
+            { text: "❌ Отменить", callback_data: "adm:broadcast-cancel" }
+          ]]
+        }
+      });
+    } catch (error) {
+      if (adminBroadcastDraft === draft) adminBroadcastDraft = null;
+      throw error;
     }
-    await telegramMethod("sendMessage", {
-      chat_id: message.chat.id,
-      text: `📢 Рассылка завершена.\nДоставлено: ${sent}\nОшибок: ${failed}`,
-      reply_markup: adminKeyboard()
-    });
     return;
   }
 
@@ -877,10 +976,21 @@ async function processMessage(message) {
   }
 
   if (isAdmin && text === "📢 Рассылка") {
+    if (adminBroadcastRunning) {
+      await telegramMethod("sendMessage", { chat_id: message.chat.id, text: "Сейчас уже выполняется рассылка." });
+      return;
+    }
+    if (adminBroadcastPending || adminBroadcastDraft) {
+      await telegramMethod("sendMessage", {
+        chat_id: message.chat.id,
+        text: "Сначала закончи текущую рассылку: отправь текст или нажми «❌ Отменить»."
+      });
+      return;
+    }
     adminBroadcastPending = true;
     await telegramMethod("sendMessage", {
       chat_id: message.chat.id,
-      text: "Отправь текст объявления для всех активных участников (или /cancel для отмены)."
+      text: "Отправь текст объявления или фото с подписью для всех активных участников. Перед отправкой бот покажет предпросмотр и попросит подтверждение. Для отмены отправь /cancel."
     });
     return;
   }
